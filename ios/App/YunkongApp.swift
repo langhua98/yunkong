@@ -1,60 +1,66 @@
 import SwiftUI
 
-// 小橘云控：单独的 iPhone 云控 App。
-// 云控页面（Remote/）和小橘推送「工具 → 云控」是同一份代码；这里只加了入口、设置（App/）。
+// 小橘云控：单独的 iPhone 云控 App，照苹果的设计规范做成监控控制台。
+// 下面三个标签：控制台（每台设备一张卡片）、事件（所有指令和回执）、设置。
+// 设备页、实时画面从控制台点进去（实时画面全屏盖住标签栏）。
 @main
 struct YunkongApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = Store.shared
+    @StateObject private var devices = DeviceStore.shared
+    @StateObject private var events = EventStore.shared
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
-                .tint(Theme.orange)
+                .environmentObject(devices)
+                .environmentObject(events)
+                .tint(Theme.accent)
         }
     }
 }
 
+enum AppTab: Hashable { case console, events, settings }
+
+/// 控制台里往下点：设备页、回放页
+enum Route: Hashable {
+    case device(String)
+    case playback(String)
+}
+
 struct RootView: View {
-    @EnvironmentObject var store: Store
-    @State private var showSettings = false
+    @Environment(\.scenePhase) private var phase
+    @State private var tab: AppTab = Demo.startTab
+    @State private var path: [Route] = Demo.startPath
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if store.ready {
-                    RemoteControlView()
-                } else {
-                    welcome
-                }
+        TabView(selection: $tab) {
+            NavigationStack(path: $path) {
+                ConsoleView(goSettings: { tab = .settings })
+                    .navigationDestination(for: Route.self) { r in
+                        switch r {
+                        case .device(let n): DeviceDetailView(name: n)
+                        case .playback(let n): PlaybackView(name: n)
+                        }
+                    }
             }
-            .navigationTitle("小橘云控")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { Haptics.tap(); showSettings = true } label: { Image(systemName: "gearshape") }
-                        .accessibilityLabel("设置")
-                }
-            }
-        }
-        .sheet(isPresented: $showSettings) { SettingsView().environmentObject(store) }
-    }
+            .tabItem { Label("控制台", systemImage: "square.grid.2x2.fill") }
+            .tag(AppTab.console)
 
-    /// 还没填令牌：先去设置
-    private var welcome: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "antenna.radiowaves.left.and.right")
-                .font(.system(size: 48)).foregroundStyle(Theme.orange)
-            Text("先连上小橘云盘").font(.title3.bold()).foregroundStyle(Theme.text)
-            Text("填云盘地址和 xa_ 令牌（要有上传权限，在小橘云盘网页「AI 助手」里建）。填好就能控制法莉娅、Vania 和家里的监控。")
-                .font(.subheadline).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
-            Button { Haptics.tap(); showSettings = true } label: {
-                Text("去设置").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent).controlSize(.large)
+            NavigationStack { EventsView() }
+                .tabItem { Label("事件", systemImage: "list.bullet.rectangle.portrait.fill") }
+                .tag(AppTab.events)
+
+            NavigationStack { SettingsView() }
+                .tabItem { Label("设置", systemImage: "gearshape.fill") }
+                .tag(AppTab.settings)
         }
-        .padding(32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.bg)
+        .onAppear { Demo.prepare() }
+        // 退到后台把实时画面都停了（省流量、省对方的电），回来再接着播
+        .onChange(of: phase) {
+            if phase == .background { LiveHub.shared.pauseAll() }
+            if phase == .active { LiveHub.shared.resumeAll() }
+        }
     }
 }

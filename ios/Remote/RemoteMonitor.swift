@@ -65,6 +65,9 @@ final class RemoteMonitor: ObservableObject {
 
     func use(_ t: String) { if t != target { target = t; loaded = false; events = [] } }
 
+    /// 演示模式（截图用）：放几段假的录像
+    func demo(_ list: [MonitorEvent]) { events = list; loaded = true }
+
     /// 发一条指令，等回执（即时信箱）。
     func call(_ action: String, _ extra: [String: Any] = [:], wait: Int = 30) async -> [String: Any]? {
         let s = Store.shared

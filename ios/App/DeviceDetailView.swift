@@ -1,0 +1,417 @@
+import SwiftUI
+
+// 一台设备：上面是实时画面（打开就播，点全屏转横屏），下面一行状态（在线、电量、上次回应），
+// 再下面是控制按钮（照控制中心），然后是录像回放、移动侦测、云台这些功能，最后是这台最近的记录。
+struct DeviceDetailView: View {
+    let name: String
+    @EnvironmentObject var devices: DeviceStore
+    @EnvironmentObject var events: EventStore
+    @ObservedObject private var control = RemoteControl.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var live = false
+    @State private var editing = false
+    @State private var gimbal = false
+    @State private var confirmDelete = false
+    @State private var selected: ConsoleEvent?
+    @State private var holding: Device?   // 设备页开着就一直接着实时画面（往下翻也不断）
+
+    var body: some View {
+        if let d = devices.device(name) {
+            content(d)
+        } else {
+            ContentUnavailableView("这台设备已经删掉了", systemImage: "trash")
+        }
+    }
+
+    private func content(_ d: Device) -> some View {
+        let st = devices.status[d.name]
+        let recent = Array(events.list(for: d.name).prefix(4))
+        return List {
+            if d.kind.hasVideo {
+                Section { InlinePlayer(device: d, video: LiveHub.shared.video(d.name)) { live = true } }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.black)
+            }
+            Section { stats(d, st) }
+            Section {
+                controls(d, st)
+                    .listRowInsets(EdgeInsets(top: 16, leading: 8, bottom: 12, trailing: 8))
+            } header: {
+                Text("控制")
+            } footer: {
+                if d.kind == .camera {
+                    Text("监控通过家里电脑上的桥接程序控制。夜视红外没人看 60 秒会自动关，省电。")
+                }
+            }
+            features(d)
+            Section {
+                if recent.isEmpty {
+                    Text("还没有记录").foregroundStyle(Theme.muted)
+                }
+                ForEach(recent) { e in
+                    Button { selected = e } label: {
+                        EventRow(event: e, deviceTitle: nil, image: events.image(e))
+                    }
+                    .buttonStyle(.plain)
+                }
+                if events.list(for: d.name).count > recent.count {
+                    NavigationLink { EventsView(filter: d.name) } label: { Text("全部记录") }
+                }
+            } header: {
+                Text("最近")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle(d.title)
+        .navigationBarTitleDisplayMode(.large)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    Button { Task { await control.send("info", to: d.name, wait: 25) } } label: {
+                        Label("检查状态", systemImage: "arrow.clockwise")
+                    }
+                    Button { editing = true } label: { Label("编辑", systemImage: "pencil") }
+                    Divider()
+                    Button(role: .destructive) { confirmDelete = true } label: { Label("从控制台删除", systemImage: "trash") }
+                } label: {
+                    Image(systemName: "ellipsis.circle")
+                }
+                .accessibilityLabel("更多")
+            }
+        }
+        .refreshable {
+            Task { await control.send("info", to: d.name, wait: 25) }
+            try? await Task.sleep(nanoseconds: 600_000_000)
+        }
+        .fullScreenCover(isPresented: $live) { LiveView(device: d, video: LiveHub.shared.video(d.name)) }
+        .sheet(isPresented: $editing) { DeviceEditor(editing: d) }
+        .sheet(isPresented: $gimbal) { GimbalView(device: d) }
+        .sheet(item: $selected) { e in EventDetailView(event: e) }
+        .confirmationDialog("从控制台删掉「\(d.title)」？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除", role: .destructive) { devices.remove(d.name); dismiss() }
+        } message: {
+            Text("只是从这个 App 里删掉，那台设备上什么都不会变。")
+        }
+        .onAppear {
+            if Demo.screen == "live" && !Demo.livePresented { Demo.livePresented = true; live = true }
+            if d.kind.hasVideo && holding == nil { holding = d; LiveHub.shared.acquire(d, .full) }
+        }
+        .onDisappear {
+            if let h = holding { holding = nil; LiveHub.shared.release(h, .full) }
+        }
+    }
+
+    // MARK: 状态行
+
+    private func stats(_ d: Device, _ st: DeviceStatus?) -> some View {
+        let p = devices.presence(d.name)
+        return HStack(spacing: 0) {
+            StatCell(title: "状态", value: control.isPending("info", on: d.name) ? "检查中" : p.label,
+                     color: control.isPending("info", on: d.name) ? Theme.muted : p.color)
+            Divider().frame(height: 36).padding(.horizontal, 12)
+            if let b = st?.battery {
+                StatCell(title: st?.charging == true ? "电量 · 充电中" : "电量", value: "\(b)%",
+                         color: st?.lowBattery == true ? Theme.danger : Theme.text,
+                         symbol: st?.charging == true ? "bolt.fill" : nil)
+            } else {
+                StatCell(title: "电量", value: "—", color: Theme.muted)
+            }
+            Divider().frame(height: 36).padding(.horizontal, 12)
+            StatCell(title: "上次回应", value: st?.lastSeen.map { Format.ago($0) } ?? "—",
+                     color: st?.lastSeen == nil ? Theme.muted : Theme.text)
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: 控制按钮
+
+    private func controls(_ d: Device, _ st: DeviceStatus?) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 16) {
+            ForEach(d.kind.actions, id: \.self) { a in tile(a, d, st) }
+        }
+    }
+
+    @ViewBuilder private func tile(_ a: String, _ d: Device, _ st: DeviceStatus?) -> some View {
+        let n = d.name
+        switch a {
+        case "photo":
+            button(ControlTile(title: "拍照", symbol: "camera.fill", busy: pending("photo", n))) {
+                await control.send("photo", to: n, lens: "back")
+            }
+        case "front":
+            button(ControlTile(title: "前摄", symbol: "camera.rotate.fill")) {
+                await control.send("photo", to: n, lens: "front")
+            }
+        case "audio":
+            timed(ControlTile(title: "录音", symbol: "mic.fill", busy: pending("audio", n))) { s in
+                await control.send("audio", to: n, seconds: s)
+            }
+        case "ring":
+            timed(ControlTile(title: "响铃", symbol: "bell.fill", busy: pending("ring", n))) { s in
+                await control.send("ring", to: n, seconds: s)
+            }
+        case "torch":
+            let on = st?.torch == true
+            button(ControlTile(title: d.kind == .camera ? "夜视" : "手电",
+                               symbol: d.kind == .camera ? "moon.stars.fill" : (on ? "flashlight.on.fill" : "flashlight.off.fill"),
+                               on: on, onColor: d.kind == .camera ? Theme.night : Theme.torch, busy: pending("torch", n))) {
+                if await control.send("torch", to: n, on: !on) { devices.setTorch(!on, for: n) }
+            }
+        case "location":
+            button(ControlTile(title: "定位", symbol: "location.fill", busy: pending("location", n))) {
+                await control.send("location", to: n)
+            }
+        case "vibrate":
+            button(ControlTile(title: "震动", symbol: "iphone.radiowaves.left.and.right", busy: pending("vibrate", n))) {
+                await control.send("vibrate", to: n, extra: ["ms": 800])
+            }
+        case "info":
+            button(ControlTile(title: "信息", symbol: "info.circle.fill", busy: pending("info", n))) {
+                await control.send("info", to: n, wait: 25)
+            }
+        case "update":
+            button(ControlTile(title: "更新", symbol: "arrow.down.circle.fill", busy: pending("update", n))) {
+                await control.send("update", to: n, wait: 300)
+            }
+        default:
+            EmptyView()
+        }
+    }
+
+    private func pending(_ a: String, _ n: String) -> Bool { control.isPending(a, on: n) }
+
+    private func button(_ tile: ControlTile, _ run: @escaping () async -> Void) -> some View {
+        Button {
+            Haptics.tap(); Task { await run() }
+        } label: { tile }
+        .buttonStyle(PressStyle())
+    }
+
+    /// 点一下 = 5 秒，长按选时长
+    private func timed(_ tile: ControlTile, _ run: @escaping (Int) async -> Void) -> some View {
+        Menu {
+            ForEach([5, 10, 30, 60], id: \.self) { s in
+                Button("\(s) 秒") { Haptics.tap(); Task { await run(s) } }
+            }
+        } label: {
+            tile
+        } primaryAction: {
+            Haptics.tap(); Task { await run(5) }
+        }
+        .buttonStyle(PressStyle())
+    }
+
+    // MARK: 功能
+
+    @ViewBuilder private func features(_ d: Device) -> some View {
+        if d.kind.hasMotion || d.kind.hasGimbal || d.kind.hasPlayback || d.kind == .android {
+            Section {
+                if d.kind.hasPlayback {
+                    NavigationLink(value: Route.playback(d.name)) {
+                        feature("录像回放", d.kind == .camera ? "家里电脑录的" : "移动侦测录的，按时间看",
+                                "play.rectangle.on.rectangle.fill", Color(uiColor: .systemRed))
+                    }
+                }
+                if d.kind.hasMotion {
+                    NavigationLink { RemoteMonitorView(target: d.name) } label: {
+                        feature("移动侦测", "开关、灵敏度、区域、提醒", "figure.walk.motion", Color(uiColor: .systemOrange))
+                    }
+                }
+                if d.kind.hasGimbal {
+                    Button { gimbal = true } label: {
+                        feature("云台", "大疆 OM：转动、回中", "move.3d", Color(uiColor: .systemPurple))
+                    }
+                    .foregroundStyle(Theme.text)
+                }
+                if d.kind == .android {
+                    Button { Task { await control.send("update", to: d.name, wait: 60, extra: ["check": true]) } } label: {
+                        feature("查更新", "只看有没有新版本，不装", "arrow.triangle.2.circlepath", Color(uiColor: .systemTeal),
+                                busy: control.isPending("update", on: d.name))
+                    }
+                    .foregroundStyle(Theme.text)
+                    Button { Task { await control.send("bench", to: d.name, wait: 180) } } label: {
+                        feature("模型测速", "大约 1 分钟", "speedometer", Color(uiColor: .systemGreen),
+                                busy: control.isPending("bench", on: d.name))
+                    }
+                    .foregroundStyle(Theme.text)
+                }
+            } header: {
+                Text("功能")
+            }
+        }
+    }
+
+    /// 设置 App 那样的一行：彩色方块图标 + 标题 + 小字
+    private func feature(_ title: String, _ sub: String, _ symbol: String, _ color: Color, busy: Bool = false) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: 30, height: 30)
+                .background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title)
+                Text(sub).font(.caption).foregroundStyle(Theme.muted)
+            }
+            Spacer()
+            if busy { ProgressView() }
+        }
+    }
+}
+
+// MARK: 云台（夹着 iPhone 的大疆 OM）
+
+struct GimbalView: View {
+    let device: Device
+    @ObservedObject private var control = RemoteControl.shared
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 28) {
+                ZStack {
+                    Circle().fill(Theme.card)
+                    Circle().stroke(Theme.fill, lineWidth: 1)
+                    pad("chevron.up", "抬头 15°", ["action": "turn", "pitch": 15]).offset(y: -88)
+                    pad("chevron.down", "低头 15°", ["action": "turn", "pitch": -15]).offset(y: 88)
+                    pad("chevron.left", "左转 30°", ["action": "turn", "yaw": -30]).offset(x: -88)
+                    pad("chevron.right", "右转 30°", ["action": "turn", "yaw": 30]).offset(x: 88)
+                    Button { send(["action": "center"]) } label: {
+                        Text("回中").font(.headline).foregroundStyle(.white)
+                            .frame(width: 84, height: 84)
+                            .background(Theme.accent, in: Circle())
+                    }
+                    .buttonStyle(PressStyle())
+                }
+                .frame(width: 260, height: 260)
+
+                HStack(spacing: 12) {
+                    Button { send(["action": "connect"], wait: 30) } label: { Label("连接", systemImage: "link").frame(maxWidth: .infinity) }
+                    Button { send(["action": "status"]) } label: { Label("状态", systemImage: "info.circle").frame(maxWidth: .infinity) }
+                    Button(role: .destructive) { send(["action": "stop"]) } label: { Label("停", systemImage: "stop.fill").frame(maxWidth: .infinity) }
+                }
+                .buttonStyle(.bordered).controlSize(.large)
+
+                if control.isPending("gimbal", on: device.name) {
+                    HStack(spacing: 8) { ProgressView(); Text("在转，闭环转动要几秒").foregroundStyle(Theme.muted) }
+                        .font(.footnote)
+                }
+                Spacer()
+            }
+            .padding(24)
+            .frame(maxWidth: .infinity)
+            .background(Theme.bg)
+            .navigationTitle("云台 · \(device.title)")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func pad(_ symbol: String, _ label: String, _ args: [String: Any]) -> some View {
+        Button { send(args) } label: {
+            Image(systemName: symbol).font(.system(size: 24, weight: .bold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: 60, height: 60).contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(label)
+    }
+
+    private func send(_ args: [String: Any], wait: TimeInterval = 40) {
+        Haptics.tap()
+        Task { await control.send("gimbal", to: device.name, wait: wait, extra: args) }
+    }
+}
+
+// MARK: 设备页上面的实时画面（打开设备页就开始播，点全屏转横屏）
+
+struct InlinePlayer: View {
+    let device: Device
+    @ObservedObject var video: RemoteVideo
+    let fullscreen: () -> Void
+    @EnvironmentObject var devices: DeviceStore
+    @AppStorage("liveSound") private var sound = true
+    @State private var startedAt = Date()
+    @State private var saved = false
+
+    private var frame: UIImage? { Demo.on ? Demo.liveFrame(device) : (video.running ? video.frame : nil) }
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let f = frame {
+                Image(uiImage: f).resizable().scaledToFit()
+            } else {
+                if let snap = devices.snapshots[device.name] {
+                    Image(uiImage: snap).resizable().scaledToFit().opacity(0.35)
+                }
+                VStack(spacing: 10) {
+                    if video.running {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: "video.slash.fill").font(.title2).foregroundStyle(.white.opacity(0.7))
+                    }
+                    Text(video.note.isEmpty ? "正在连接…" : video.note)
+                        .font(.footnote).foregroundStyle(.white.opacity(0.85))
+                        .multilineTextAlignment(.center).lineLimit(3)
+                    if !video.running {
+                        Button("重新连接") { Haptics.tap(); LiveHub.shared.restart(device, sound: sound) }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                    }
+                }
+                .padding(20)
+            }
+        }
+        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+        .overlay(alignment: .topLeading) {
+            if frame != nil {
+                // 「● 实时 00:12」一个红色胶囊（时长也放在里面，不会和画面上的时间水印叠在一起）
+                TimelineView(.periodic(from: startedAt, by: 1)) { ctx in
+                    let t = max(0, Int(ctx.date.timeIntervalSince(startedAt)))
+                    HStack(spacing: 4) {
+                        Image(systemName: "circle.fill").font(.system(size: 6)).symbolEffect(.pulse)
+                        Text("实时")
+                        Text(String(format: "%02d:%02d", t / 60, t % 60)).monospacedDigit()
+                    }
+                    .font(.caption2.weight(.bold)).foregroundStyle(.white)
+                    .lineLimit(1).fixedSize()
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(Color(uiColor: .systemRed), in: Capsule())
+                }
+                .fixedSize()
+                .padding(10)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            HStack(spacing: 10) {
+                if sound {
+                    GlassCircleButton(symbol: video.muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                      label: video.muted ? "打开声音" : "静音") { video.muted.toggle() }
+                } else {
+                    GlassCircleButton(symbol: "speaker.slash", label: "开声音") {
+                        sound = true; LiveHub.shared.restart(device, sound: true)
+                    }
+                }
+                GlassCircleButton(symbol: saved ? "checkmark" : "camera.viewfinder", label: "截图存相册") { capture() }
+                Spacer()
+                GlassCircleButton(symbol: "arrow.up.left.and.arrow.down.right", label: "全屏") { fullscreen() }
+            }
+            .padding(10)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { fullscreen() }
+        .onChange(of: video.running) { if video.running { startedAt = Date() } }
+    }
+
+    private func capture() {
+        guard let img = frame else { return }
+        Haptics.success()
+        if !Demo.on {
+            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+            devices.setSnapshot(img, for: device.name)
+            EventStore.shared.add(target: device.name, action: "video", text: "实时画面截图（已存到相册）", outcome: .ok, image: img)
+        }
+        withAnimation { saved = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { saved = false } }
+    }
+}

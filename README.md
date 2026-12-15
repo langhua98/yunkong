@@ -4,9 +4,19 @@
 
 2026-12-15 从 [langhua98/meta-work](https://github.com/langhua98/meta-work)（提交 `55bc48c`）搬过来，**带着提交历史**（`git log -- ios/Remote` 能看到每个文件是怎么一步步改过来的）。meta-work 里的那份**没删**，小橘推送还在用。
 
+这个 App 是怎么来的（监控从厂家 App 换到我们自己的 App，中间用了哪些技术）：见 [docs/心路历程.md](docs/心路历程.md)。
+
 ## 小橘云控 App（iPhone）
 
-单独的 iPhone 云控 App，和小橘推送「工具 → 云控」功能一样：发指令、实时画面（带声音）、移动侦测、备用通道。两个 App 可以同时装。
+单独的 iPhone 云控 App，照苹果的设计规范（HIG）做成**监控控制台**。两个 App 可以同时装。
+
+- **控制台**：每台绑定的设备一张卡片，上面直接播**实时小画面**（低清晰度、不带声音；设置里可选一直播 / 只在 Wi-Fi 下 / 不播；电量低的设备不自动播），角上是在线状态、电量、夜视。顶上一排汇总：几台在线、几台没回应、几台电量低、几条在执行。
+- **设备页**：点卡片进去，上面接着播实时画面（静音、截图、全屏），全屏转横屏；下面是状态、控制按钮（照控制中心）、录像回放、移动侦测、云台、最近记录。
+- **回放**：上面系统播放器（进度条、全屏、画中画），下面按天列出录像（小图、时长、认出了什么）。录像来自安卓的移动侦测；监控没有存储卡，要家里电脑的桥接帮它录。
+- **事件**：所有指令和回执，按天分组，能按设备筛选。
+- **不用再绑定**：一打开（和下拉刷新、设置里「试一下」连上时）就去云盘 `/小橘推送/遥控/` 找在用的被控端，自动放进控制台：文件夹里有 `设备.json`（家里电脑的监控桥接启动时写的）或 `备用通道.json`（安卓被控端 0.31+ 写的）才算。从控制台删掉的不会再自动加回来。
+- 一台设备只开一路实时画面（`ios/App/LiveHub.swift`），小图、设备页、全屏共用，进出不断流；App 退到后台全停。
+- 颜色全用系统语义色（自动深色模式），iOS 26 上控制条是液态玻璃（Liquid Glass），iOS 17–18 用毛玻璃。
 
 - **下载**（没签名，用 SideStore 或自己的证书签名后安装）：https://github.com/langhua98/yunkong/releases/download/yunkong-ios/XiaojuYunkong-latest.ipa
 - 第一次打开：点右上角齿轮，填小橘云盘地址（空着 = 家里电脑）、`xa_` 令牌（要有上传权限）、配对口令，点「试一下」看能不能连上。令牌和小橘推送是分开存的，这里要再填一次。
@@ -17,15 +27,16 @@
 
 | 目录 | 是什么 | 原来在 meta-work 的 |
 |---|---|---|
-| `ios/App/` | App 入口、设置页、`Store`（云盘地址、令牌、口令）、钥匙串、图标 | 新写的 |
-| `ios/Remote/` | 云控页面（SwiftUI）：发指令、实时画面（H.264 硬解 + 声音对齐）、移动侦测、备用通道 | `src/xiaoju-push/App/Remote/` |
-| `ios/Shared/` | 从小橘推送拿来的共用文件：`Theme.swift`（颜色、震动、卡片样式）、`CloudFiles.swift`（小橘云盘文件客户端，拿回执里的照片、录音、录像） | `src/xiaoju-push/App/Theme.swift`、`Assistant/CloudFiles.swift` |
+| `ios/App/` | 界面：控制台、设备页、实时画面、回放、事件、设置；设备和事件的存储；演示数据（`-demo`，截图用） | 新写的 |
+| `ios/Remote/` | 发指令、实时画面（H.264 硬解 + 声音对齐）、移动侦测、备用通道 | `src/xiaoju-push/App/Remote/`（已经改过，见下面） |
+| `ios/Shared/` | `Theme.swift`（系统语义色、震动）、`CloudFiles.swift`（小橘云盘文件客户端，拿回执里的照片、录音、录像） | `src/xiaoju-push/App/Theme.swift`（已经重写）、`Assistant/CloudFiles.swift` |
+| `ios/scripts/screens.sh` | 在模拟器里给每一页截图（浅色、深色），Actions 的 screens 任务跑，截图在运行页面的 Artifacts 里 | 新写的 |
 | `ios/project.yml` | XcodeGen 工程配置 | 新写的 |
 | `scripts/遥控/` | 电脑上发指令的脚本 `遥控.py`，加本地链路测试（假云盘、假被控端、假 ntfy） | `scripts/遥控/` |
 | `scripts/upload_package.py` | 把编好的安装包传到小橘云盘「软件包」，建直链 | `scripts/upload_package.py` |
 | `web/` | 网页版云控，加给 xiaoju-cloud 的直播通道补丁（见 `web/README.md`） | `web/yunkong/` |
 
-`ios/Remote/` 和 `ios/Shared/` 尽量不改，和小橘推送保持一样，那边改了可以直接覆盖过来。App 要的东西都放在 `ios/App/`：`Store.swift`（字段名和小橘推送一样）、`Compat.swift`（`CloudFiles.swift` 要用的 `PushError` 和 `PushEngine.clean`）。
+0.2 起 `ios/Remote/` 和 `Theme.swift` 已经和小橘推送**分开了**（旧的云控页面删了，`RemoteControl` 改成记事件、记设备状态），那边再改**不能直接覆盖**过来，要手动合。`RemoteVideo.swift`、`RemoteAV.swift`、`RemoteMonitor.swift`、`RemoteBackup.swift`、`CloudFiles.swift` 改动很小，合起来不难。
 
 ## 测试（电脑脚本）
 
