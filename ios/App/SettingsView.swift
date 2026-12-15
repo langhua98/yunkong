@@ -43,9 +43,9 @@ struct SettingsView: View {
             Section {
                 SecureField("配对口令（空着 = 0）", text: $store.remotePair)
             } header: {
-                Text("配对口令")
+                Text("通用配对口令")
             } footer: {
-                Text("要和被控端（法莉娅、Vania、家里电脑的监控桥接）填的一样，不一样它会拒绝。")
+                Text("要和被控端填的一样，不一样它会拒绝。哪台设备的口令不一样，就在那台设备的「编辑」里单独填；监控没单独填就用 0（家里电脑桥接的默认）。")
             }
 
             Section {
@@ -137,6 +137,7 @@ struct DeviceEditor: View {
     @State private var name = ""
     @State private var alias = ""
     @State private var kind: DeviceKind = .android
+    @State private var pair = ""
     @State private var loaded = false
 
     private var trimmed: String { name.trimmingCharacters(in: .whitespaces) }
@@ -175,6 +176,14 @@ struct DeviceEditor: View {
                         Text("设备名要和被控端填的一样：法莉娅（安卓）是 A～D，在它的 App 里选；家里电脑接的监控叫「监控」。")
                     }
                 }
+                Section {
+                    SecureField(kind == .camera ? "空着 = 0" : "空着 = 用设置里的通用口令", text: $pair)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                } header: {
+                    Text("这台的配对口令")
+                } footer: {
+                    Text("和这台被控端填的一样。各台口令不同时在这里单独填。")
+                }
                 Section("类型") {
                     Picker("类型", selection: $kind) {
                         ForEach(DeviceKind.allCases) { k in
@@ -197,7 +206,7 @@ struct DeviceEditor: View {
             .onAppear {
                 guard !loaded else { return }
                 loaded = true
-                if let e = editing { name = e.name; alias = e.alias; kind = e.kind }
+                if let e = editing { name = e.name; alias = e.alias; kind = e.kind; pair = Store.shared.ownPair(e.name) }
                 if Demo.screen == "add" && editing == nil { name = "监控2"; alias = "车库"; kind = .camera }
             }
         }
@@ -222,6 +231,7 @@ struct DeviceEditor: View {
         Haptics.success()
         let d = Device(name: trimmed, alias: alias.trimmingCharacters(in: .whitespaces), kind: kind)
         if editing == nil { devices.add(d) } else { devices.update(d) }
+        Store.shared.setOwnPair(pair, for: d.name)
         dismiss()
     }
 }

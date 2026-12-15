@@ -28,7 +28,7 @@ struct DeviceDetailView: View {
         let recent = Array(events.list(for: d.name).prefix(4))
         return List {
             if d.kind.hasVideo {
-                Section { InlinePlayer(device: d, video: LiveHub.shared.video(d.name)) { live = true } }
+                Section { InlinePlayer(device: d, video: LiveHub.shared.video(d.name), fixPair: { editing = true }) { live = true } }
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.black)
             }
@@ -328,6 +328,7 @@ struct GimbalView: View {
 struct InlinePlayer: View {
     let device: Device
     @ObservedObject var video: RemoteVideo
+    var fixPair: (() -> Void)? = nil
     let fullscreen: () -> Void
     @EnvironmentObject var devices: DeviceStore
     @AppStorage("liveSound") private var sound = true
@@ -355,8 +356,14 @@ struct InlinePlayer: View {
                         .font(.footnote).foregroundStyle(.white.opacity(0.85))
                         .multilineTextAlignment(.center).lineLimit(3)
                     if !video.running {
-                        Button("重新连接") { Haptics.tap(); LiveHub.shared.restart(device, sound: sound) }
-                            .buttonStyle(.borderedProminent).controlSize(.small)
+                        HStack(spacing: 10) {
+                            if video.note.contains("口令"), let fixPair {
+                                Button("改口令") { Haptics.tap(); fixPair() }
+                                    .buttonStyle(.bordered).tint(.white).controlSize(.small)
+                            }
+                            Button("重新连接") { Haptics.tap(); LiveHub.shared.restart(device, sound: sound) }
+                                .buttonStyle(.borderedProminent).controlSize(.small)
+                        }
                     }
                 }
                 .padding(20)

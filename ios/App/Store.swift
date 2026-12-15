@@ -41,6 +41,23 @@ final class Store: ObservableObject {
     /// 控制哪台：法莉娅是 A～D，别的填名字（比如家里电脑接的监控叫「监控」）
     @Published var remoteTarget: String { didSet { UserDefaults.standard.set(remoteTarget, forKey: "remoteTarget") } }
 
+    /// 发给某台设备的口令：这台单独填了就用它（钥匙串 pair.<名字>）；
+    /// 没单独填的话，监控用 0（家里电脑桥接的默认），别的用上面的通用口令（空着 = 0）。
+    @MainActor func pair(for device: String) -> String {
+        let dev = device.trimmingCharacters(in: .whitespaces)
+        let own = Keychain.read("pair." + dev)
+        if !own.isEmpty { return own }
+        if DeviceStore.shared.device(dev)?.kind == .camera { return "0" }
+        return remotePair.isEmpty ? "0" : remotePair
+    }
+
+    /// 某台设备单独的口令，空 = 不单独设
+    func ownPair(_ device: String) -> String { Keychain.read("pair." + device) }
+    func setOwnPair(_ value: String, for device: String) {
+        Keychain.write("pair." + device, value.trimmingCharacters(in: .whitespaces))
+        objectWillChange.send()
+    }
+
     var ready: Bool { !cloudToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     init() {
