@@ -146,7 +146,8 @@ def main():
     stop = threading.Event()
     threading.Thread(target=fake_phone, args=(ntfy, info, stop), daemon=True).start()
 
-    env = dict(os.environ, HOME=home, XIAOJU_TOKEN="xa_test", XIAOJU_BASE="http://127.0.0.1:%d" % free_port())
+    env = dict(os.environ, HOME=home, USERPROFILE=home,  # Windows 上 ~ 看 USERPROFILE
+               XIAOJU_TOKEN="xa_test", XIAOJU_BASE="http://127.0.0.1:%d" % free_port())
     ok = True
     for action in ("info", "photo"):
         out_dir = tempfile.mkdtemp()
