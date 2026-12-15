@@ -49,6 +49,7 @@ struct ConsoleView: View {
             }
         }
         .refreshable {
+            await devices.discover()
             devices.refreshAll()
             LiveHub.shared.retryFailed()
             try? await Task.sleep(nanoseconds: 700_000_000)
@@ -64,6 +65,8 @@ struct ConsoleView: View {
             Text("只是从这个 App 里删掉，那台设备上什么都不会变。")
         }
         .onAppear { if Demo.screen == "add" { adding = true } }
+        // 一打开就去云盘找已经在用的设备（安卓、家里电脑的监控），不用再绑定一次
+        .task(id: store.cloudToken) { await devices.discover() }
     }
 
     // MARK: 顶上一排状态

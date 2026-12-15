@@ -114,7 +114,10 @@ struct SettingsView: View {
         do {
             _ = try await cf.list("/", limit: 1)
             resultOK = true
-            result = "连上了"
+            let before = DeviceStore.shared.devices.count
+            await DeviceStore.shared.discover()
+            let found = DeviceStore.shared.devices.count - before
+            result = found > 0 ? "连上了，找到 \(found) 台在用的设备，已经放进控制台" : "连上了"
             Haptics.success()
         } catch {
             resultOK = false

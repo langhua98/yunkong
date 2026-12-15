@@ -222,7 +222,44 @@ final class DeviceStore: ObservableObject {
 
     func add(_ d: Device) {
         guard device(d.name) == nil else { return }
+        var gone = Set(defaults.stringArray(forKey: "removedDevices") ?? [])
+        if gone.remove(d.name) != nil { defaults.set(Array(gone), forKey: "removedDevices") }
         devices.append(d)
+    }
+
+    // MARK: 自动找设备（不用再绑定一次）
+
+    /// 在云盘 /小橘推送/遥控/ 下面找已经在用的被控端，没在控制台上的自动加进来。
+    /// 算「在用」的：文件夹里有 设备.json（家里电脑的监控桥接写的，带类型和名字），
+    /// 或者有 备用通道.json（安卓被控端 0.31+ 写的）。只有收件、录像这些的老测试文件夹不算。
+    /// 自己从控制台删掉的不会再加回来。
+    private(set) var discovering = false
+
+    func discover() async {
+        guard persist, !discovering else { return }
+        let s = Store.shared
+        guard !s.cloudToken.isEmpty else { return }
+        discovering = true; defer { discovering = false }
+        let cf = CloudFiles(base: s.cloudURL.isEmpty ? Store.defaultCloudURL : s.cloudURL,
+                            readToken: s.cloudToken, writeToken: s.cloudToken)
+        guard let folders = try? await cf.list("/小橘推送/遥控", limit: 100) else { return }
+        let gone = Set(defaults.stringArray(forKey: "removedDevices") ?? [])
+        for f in folders where f.isFolder && device(f.name) == nil && !gone.contains(f.name) {
+            guard let files = try? await cf.list("/小橘推送/遥控/\(f.name)", limit: 100) else { continue }
+            let names = Set(files.map(\.name))
+            if names.contains("设备.json") {
+                var kind = DeviceKind.guess(f.name)
+                var alias = ""
+                if let d = try? await cf.readData("/小橘推送/遥控/\(f.name)/设备.json"),
+                   let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
+                    if let k = o["kind"] as? String, let v = DeviceKind(rawValue: k) { kind = v }
+                    if let t = o["title"] as? String, t != f.name { alias = t }
+                }
+                add(Device(name: f.name, alias: alias, kind: kind))
+            } else if names.contains("备用通道.json") {
+                add(Device(name: f.name, kind: DeviceKind.guess(f.name)))
+            }
+        }
     }
 
     func update(_ d: Device) {
@@ -231,6 +268,10 @@ final class DeviceStore: ObservableObject {
     }
 
     func remove(_ name: String) {
+        // 记下来：自动找设备时不再把它加回来（手动添加还是可以）
+        var gone = Set(defaults.stringArray(forKey: "removedDevices") ?? [])
+        gone.insert(name)
+        defaults.set(Array(gone), forKey: "removedDevices")
         devices.removeAll { $0.name == name }
         status[name] = nil
         snapshots[name] = nil
