@@ -365,21 +365,20 @@ struct InlinePlayer: View {
         .aspectRatio(16.0 / 9.0, contentMode: .fit)
         .overlay(alignment: .topLeading) {
             if frame != nil {
-                HStack(spacing: 6) {
+                // 「● 实时 00:12」一个红色胶囊（时长也放在里面，不会和画面上的时间水印叠在一起）
+                TimelineView(.periodic(from: startedAt, by: 1)) { ctx in
+                    let t = max(0, Int(ctx.date.timeIntervalSince(startedAt)))
                     HStack(spacing: 4) {
                         Image(systemName: "circle.fill").font(.system(size: 6)).symbolEffect(.pulse)
                         Text("实时")
+                        Text(String(format: "%02d:%02d", t / 60, t % 60)).monospacedDigit()
                     }
                     .font(.caption2.weight(.bold)).foregroundStyle(.white)
-                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .lineLimit(1).fixedSize()
+                    .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(Color(uiColor: .systemRed), in: Capsule())
-                    TimelineView(.periodic(from: startedAt, by: 1)) { ctx in
-                        let t = max(0, Int(ctx.date.timeIntervalSince(startedAt)))
-                        Text(String(format: "%02d:%02d", t / 60, t % 60))
-                            .font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
-                            .shadow(radius: 2)
-                    }
                 }
+                .fixedSize()
                 .padding(10)
             }
         }

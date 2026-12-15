@@ -34,9 +34,19 @@ for mode in light dark; do
   for s in console device live playback events settings add; do
     xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
     xcrun simctl launch "$udid" "$bundle" -demo -screen "$s" -AppleLanguages "(zh-Hans)" -AppleLocale zh_CN >/dev/null
-    sleep 6
+    # 慢的 Mac（Intel）上 App 好几秒才画出来：一直截，直到不是纯色的启动画面（纯色截图只有七八十 KB），
+    # 再多等几秒，让弹出的全屏画面、跳转动画都走完，最后截一张
+    sleep 5
+    shown=no
+    for i in $(seq 1 20); do
+      xcrun simctl io "$udid" screenshot "$out/$mode-$s.png" >/dev/null 2>&1 || true
+      size=$(stat -f%z "$out/$mode-$s.png" 2>/dev/null || echo 0)
+      if [ "$size" -gt 120000 ]; then shown=yes; break; fi
+      sleep 2
+    done
+    sleep 5
     xcrun simctl io "$udid" screenshot "$out/$mode-$s.png" >/dev/null 2>&1
-    echo "截好 $mode-$s"
+    echo "截好 $mode-$s（画出来了：$shown）"
   done
 done
 ls -la "$out"

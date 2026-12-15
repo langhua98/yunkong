@@ -164,7 +164,9 @@ struct DeviceCard: View {
             LiveTile(device: device, video: LiveHub.shared.video(device.name))
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.title).font(.headline).foregroundStyle(Theme.text).lineLimit(1)
-                Text(device.title == device.name ? device.kind.short : "\(device.kind.short) · \(device.name)")
+                // 副标题：类型 · 设备名（设备名和标题、类型重复时只写类型，免得出现「监控 · 监控」）
+                Text(device.title == device.name || device.name == device.kind.short
+                     ? device.kind.short : "\(device.kind.short) · \(device.name)")
                     .font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)

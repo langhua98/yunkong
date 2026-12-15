@@ -117,7 +117,7 @@ enum Demo {
     // MARK: 画面（代码画一间屋子，像监控拍的）
 
     static func room(_ seed: Int, night: Bool = false) -> UIImage {
-        let W: CGFloat = 960, H: CGFloat = 720
+        let W: CGFloat = 1280, H: CGFloat = 720   // 和真监控一样 16:9
         let f = UIGraphicsImageRendererFormat.default(); f.scale = 1
         return UIGraphicsImageRenderer(size: CGSize(width: W, height: H), format: f).image { ctx in
             let c = ctx.cgContext
@@ -155,7 +155,7 @@ enum Demo {
             mid.move(to: CGPoint(x: win.minX, y: win.midY)); mid.addLine(to: CGPoint(x: win.maxX, y: win.midY))
             mid.lineWidth = 8; mid.stroke()
             // 门
-            let door = CGRect(x: W * 0.08, y: H * 0.18, width: W * 0.17, height: H * 0.46)
+            let door = CGRect(x: W * 0.08, y: H * 0.18, width: W * 0.13, height: H * 0.46)
             UIColor(hex: night ? 0x555855 : 0x8a6f55).setFill(); UIBezierPath(rect: door).fill()
             UIColor(white: 1, alpha: 0.5).setFill()
             UIBezierPath(ovalIn: CGRect(x: door.maxX - 30, y: door.midY, width: 14, height: 14)).fill()
