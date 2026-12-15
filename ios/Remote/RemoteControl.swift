@@ -166,11 +166,17 @@ final class RemoteControl: ObservableObject {
     nonisolated static func label(_ action: String) -> String {
         ["photo": "拍照", "audio": "录音", "location": "定位", "torch": "手电筒", "ring": "响铃",
          "info": "设备信息", "bench": "模型测速", "vibrate": "震动", "gimbal": "云台", "update": "更新",
-         "video": "实时画面", "cancel": "取消", "提示": "提示"][action] ?? action
+         "video": "实时画面", "cancel": "取消", "提示": "提示",
+         "cam_get": "读监控设置", "cam_set": "监控设置"][action] ?? action
     }
+
+    /// 每台设备每种指令最近一次的回执（「设备名/指令」→ 回执），监控设置页要读里面的 state
+    private(set) var replies: [String: [String: Any]] = [:]
+    func reply(_ action: String, from target: String) -> [String: Any]? { replies[target + "/" + action] }
 
     private func present(action: String, target: String, receipt: [String: Any], cf: CloudFiles,
                          took: TimeInterval, via: String) async {
+        replies[target + "/" + action] = receipt
         var text = (receipt["text"] as? String) ?? ""
         text += String(format: "\n（%.1f 秒%@）", took, via)
         var image: UIImage?
@@ -185,6 +191,7 @@ final class RemoteControl: ObservableObject {
         // 被控端说做不了（口令不对、不支持）时回执里 ok 是 false；没有这个字段的当成功
         let ok = (receipt["ok"] as? Bool) ?? true
         DeviceStore.shared.heard(from: target, action: action, text: text, image: image)
+        if action == "cam_get" && ok { return }   // 打开设备页自动读设置，成功了不记事件，免得刷屏
         EventStore.shared.add(target: target, action: action, text: text, outcome: ok ? .ok : .failed, image: image)
     }
 

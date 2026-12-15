@@ -50,7 +50,7 @@ enum DeviceKind: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .android: ["photo", "front", "audio", "torch", "ring", "location", "vibrate", "info", "update"]
         case .iphone: ["photo", "front", "audio", "torch", "ring", "location", "vibrate", "info"]
-        case .camera: ["torch", "info"]
+        case .camera: ["torch", "led", "flip", "mirror", "synctime", "info"]
         case .computer: ["info"]
         }
     }

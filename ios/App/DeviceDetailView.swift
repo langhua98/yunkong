@@ -14,6 +14,7 @@ struct DeviceDetailView: View {
     @State private var confirmDelete = false
     @State private var selected: ConsoleEvent?
     @State private var holding: Device?   // 设备页开着就一直接着实时画面（往下翻也不断）
+    @State private var cam = CamSettings()  // 监控：指示灯、亮度、对比度（打开页面时从桥接读一次）
 
     var body: some View {
         if let d = devices.device(name) {
@@ -40,9 +41,10 @@ struct DeviceDetailView: View {
                 Text("控制")
             } footer: {
                 if d.kind == .camera {
-                    Text("监控通过家里电脑上的桥接程序控制。夜视红外没人看 60 秒会自动关，省电。")
+                    Text("监控通过家里电脑上的桥接程序控制。夜视红外没人看 60 秒会自动关，省电。翻转、镜像是切换，点一下变一次。对时 = 把家里电脑的时间写进监控（桥接每 6 小时也会自动对一次）。")
                 }
             }
+            if d.kind == .camera { cameraImage(d) }
             features(d)
             Section {
                 if recent.isEmpty {
@@ -92,6 +94,7 @@ struct DeviceDetailView: View {
         } message: {
             Text("只是从这个 App 里删掉，那台设备上什么都不会变。")
         }
+        .task(id: d.name) { if d.kind == .camera && !Demo.on { await loadCam(d.name) } }
         .onAppear {
             if Demo.screen == "live" && !Demo.livePresented { Demo.livePresented = true; live = true }
             if d.kind.hasVideo && holding == nil { holding = d; LiveHub.shared.acquire(d, .full) }
@@ -157,6 +160,26 @@ struct DeviceDetailView: View {
                                on: on, onColor: d.kind == .camera ? Theme.night : Theme.torch, busy: pending("torch", n))) {
                 if await control.send("torch", to: n, on: !on) { devices.setTorch(!on, for: n) }
             }
+        case "led":
+            let on = cam.led == true
+            button(ControlTile(title: "指示灯", symbol: on ? "lightbulb.fill" : "lightbulb.slash",
+                               on: on, onColor: Theme.torch, busy: setting("led"))) {
+                await camSet(n, ["led": !on], key: "led") { cam.led = !on }
+            }
+        case "flip":
+            button(ControlTile(title: "上下翻转", symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down",
+                               busy: setting("flip"))) {
+                await camSet(n, ["flip": true], key: "flip")
+            }
+        case "mirror":
+            button(ControlTile(title: "左右镜像", symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
+                               busy: setting("mirror"))) {
+                await camSet(n, ["mirror": true], key: "mirror")
+            }
+        case "synctime":
+            button(ControlTile(title: "对时", symbol: "clock.arrow.2.circlepath", busy: setting("sync"))) {
+                await camSet(n, ["sync_time": true], key: "sync")
+            }
         case "location":
             button(ControlTile(title: "定位", symbol: "location.fill", busy: pending("location", n))) {
                 await control.send("location", to: n)
@@ -179,6 +202,59 @@ struct DeviceDetailView: View {
     }
 
     private func pending(_ a: String, _ n: String) -> Bool { control.isPending(a, on: n) }
+
+    // MARK: 监控的设置（指示灯、翻转、镜像、亮度、对比度、对时）
+
+    private func setting(_ key: String) -> Bool { cam.busy.contains(key) }
+
+    private func loadCam(_ n: String) async {
+        guard await control.send("cam_get", to: n, wait: 25),
+              let st = control.reply("cam_get", from: n)?["state"] as? [String: Any] else { return }
+        if let v = st["led"] as? Bool { cam.led = v }
+        if let v = st["brightness"] as? Int { cam.brightness = Double(v) }
+        if let v = st["contrast"] as? Int { cam.contrast = Double(v) }
+        if let v = st["night"] as? Bool { devices.setTorch(v, for: n) }
+        cam.loaded = true
+    }
+
+    private func camSet(_ n: String, _ args: [String: Any], key: String, done: () -> Void = {}) async {
+        cam.busy.insert(key)
+        defer { cam.busy.remove(key) }
+        if await control.send("cam_set", to: n, wait: 30, extra: args),
+           (control.reply("cam_set", from: n)?["ok"] as? Bool) ?? false {
+            done()
+        }
+    }
+
+    @ViewBuilder private func cameraImage(_ d: Device) -> some View {
+        Section {
+            slider("亮度", "sun.max.fill", $cam.brightness, key: "brightness", d.name)
+            slider("对比度", "circle.lefthalf.filled", $cam.contrast, key: "contrast", d.name)
+        } header: {
+            Text("画面")
+        } footer: {
+            Text(cam.loaded ? "松手就发给监控。默认都是 50。" : "正在读监控现在的设置…（读不到就先显示 50）")
+        }
+    }
+
+    private func slider(_ title: String, _ symbol: String, _ value: Binding<Double>, key: String, _ n: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(title, systemImage: symbol)
+                Spacer()
+                if setting(key) { ProgressView().controlSize(.small) }
+                Text("\(Int(value.wrappedValue))").monospacedDigit().foregroundStyle(Theme.muted)
+            }
+            Slider(value: value, in: 0...100, step: 5) { editing in
+                if !editing {
+                    Haptics.tap()
+                    let v = Int(value.wrappedValue)
+                    Task { await camSet(n, [key: v], key: key) }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
 
     private func button(_ tile: ControlTile, _ run: @escaping () async -> Void) -> some View {
         Button {
@@ -256,6 +332,15 @@ struct DeviceDetailView: View {
             if busy { ProgressView() }
         }
     }
+}
+
+/// 监控的几项设置（存在设备页上，打开时从桥接读）
+struct CamSettings {
+    var led: Bool?
+    var brightness: Double = 50
+    var contrast: Double = 50
+    var loaded = false
+    var busy: Set<String> = []
 }
 
 // MARK: 云台（夹着 iPhone 的大疆 OM）
