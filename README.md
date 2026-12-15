@@ -4,6 +4,8 @@
 
 2026-12-15 从 [langhua98/meta-work](https://github.com/langhua98/meta-work)（提交 `55bc48c`）搬过来，**带着提交历史**（`git log -- ios/Remote` 能看到每个文件是怎么一步步改过来的）。meta-work 里的那份**没删**，小橘推送还在用。
 
+这个 App 是怎么来的（监控从厂家 App 换到我们自己的 App，中间用了哪些技术）：见 [docs/心路历程.md](docs/心路历程.md)。
+
 ## 小橘云控 App（iPhone）
 
 单独的 iPhone 云控 App，照苹果的设计规范（HIG）做成**监控控制台**。两个 App 可以同时装。
