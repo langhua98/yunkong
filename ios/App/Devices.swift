@@ -56,6 +56,7 @@ enum DeviceKind: String, Codable, CaseIterable, Identifiable {
     }
 
     var hasVideo: Bool { self != .computer }
+    var hasPlayback: Bool { self == .android || self == .camera }
     var hasMotion: Bool { self == .android }
     var hasGimbal: Bool { self == .iphone }
 
@@ -254,6 +255,14 @@ final class DeviceStore: ObservableObject {
         }
         status[target] = s
         if let image { setSnapshot(image, for: target) } else { saveStatus() }
+    }
+
+    /// 实时画面收到过画面：算它在线
+    func markSeen(_ target: String) {
+        var s = status[target] ?? DeviceStatus()
+        s.lastSeen = Date()
+        status[target] = s
+        saveStatus()
     }
 
     /// 等不到回执

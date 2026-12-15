@@ -1,7 +1,7 @@
 import SwiftUI
 
-// 一台设备：上面是上次画面（点开看实时画面），下面一行状态（在线、电量、上次回应），
-// 再下面是控制按钮（照控制中心），然后是移动侦测、云台这些功能，最后是这台最近的记录。
+// 一台设备：上面是实时画面（打开就播，点全屏转横屏），下面一行状态（在线、电量、上次回应），
+// 再下面是控制按钮（照控制中心），然后是录像回放、移动侦测、云台这些功能，最后是这台最近的记录。
 struct DeviceDetailView: View {
     let name: String
     @EnvironmentObject var devices: DeviceStore
@@ -13,6 +13,7 @@ struct DeviceDetailView: View {
     @State private var gimbal = false
     @State private var confirmDelete = false
     @State private var selected: ConsoleEvent?
+    @State private var holding: Device?   // 设备页开着就一直接着实时画面（往下翻也不断）
 
     var body: some View {
         if let d = devices.device(name) {
@@ -27,7 +28,7 @@ struct DeviceDetailView: View {
         let recent = Array(events.list(for: d.name).prefix(4))
         return List {
             if d.kind.hasVideo {
-                Section { hero(d, st) }
+                Section { InlinePlayer(device: d, video: LiveHub.shared.video(d.name)) { live = true } }
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.black)
             }
@@ -82,7 +83,7 @@ struct DeviceDetailView: View {
             Task { await control.send("info", to: d.name, wait: 25) }
             try? await Task.sleep(nanoseconds: 600_000_000)
         }
-        .fullScreenCover(isPresented: $live) { LiveView(device: d) }
+        .fullScreenCover(isPresented: $live) { LiveView(device: d, video: LiveHub.shared.video(d.name)) }
         .sheet(isPresented: $editing) { DeviceEditor(editing: d) }
         .sheet(isPresented: $gimbal) { GimbalView(device: d) }
         .sheet(item: $selected) { e in EventDetailView(event: e) }
@@ -93,39 +94,11 @@ struct DeviceDetailView: View {
         }
         .onAppear {
             if Demo.screen == "live" && !Demo.livePresented { Demo.livePresented = true; live = true }
+            if d.kind.hasVideo && holding == nil { holding = d; LiveHub.shared.acquire(d, .full) }
         }
-    }
-
-    // MARK: 上次画面（点开看实时）
-
-    private func hero(_ d: Device, _ st: DeviceStatus?) -> some View {
-        Button {
-            Haptics.medium(); live = true
-        } label: {
-            DeviceThumbnail(image: devices.snapshots[d.name], kind: d.kind, aspect: 16.0 / 10.0)
-                .overlay {
-                    LinearGradient(colors: [.clear, .black.opacity(0.55)], startPoint: .center, endPoint: .bottom)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(st?.snapshotAt.map { "上次画面 · \(Format.ago($0))" } ?? "还没有画面")
-                            .font(.caption.weight(.semibold))
-                        Text("点一下看实时画面").font(.caption2).opacity(0.8)
-                    }
-                    .foregroundStyle(.white)
-                    .padding(14)
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    Label("实时", systemImage: "play.fill")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16).padding(.vertical, 10)
-                        .background(Theme.accent, in: Capsule())
-                        .padding(12)
-                }
+        .onDisappear {
+            if let h = holding { holding = nil; LiveHub.shared.release(h, .full) }
         }
-        .buttonStyle(PressStyle())
-        .accessibilityLabel("看实时画面")
     }
 
     // MARK: 状态行
@@ -231,11 +204,17 @@ struct DeviceDetailView: View {
     // MARK: 功能
 
     @ViewBuilder private func features(_ d: Device) -> some View {
-        if d.kind.hasMotion || d.kind.hasGimbal || d.kind == .android {
+        if d.kind.hasMotion || d.kind.hasGimbal || d.kind.hasPlayback || d.kind == .android {
             Section {
+                if d.kind.hasPlayback {
+                    NavigationLink(value: Route.playback(d.name)) {
+                        feature("录像回放", d.kind == .camera ? "家里电脑录的" : "移动侦测录的，按时间看",
+                                "play.rectangle.on.rectangle.fill", Color(uiColor: .systemRed))
+                    }
+                }
                 if d.kind.hasMotion {
                     NavigationLink { RemoteMonitorView(target: d.name) } label: {
-                        feature("移动侦测", "有动静就录，录像和提醒", "figure.walk.motion", Color(uiColor: .systemOrange))
+                        feature("移动侦测", "开关、灵敏度、区域、提醒", "figure.walk.motion", Color(uiColor: .systemOrange))
                     }
                 }
                 if d.kind.hasGimbal {
@@ -341,5 +320,99 @@ struct GimbalView: View {
     private func send(_ args: [String: Any], wait: TimeInterval = 40) {
         Haptics.tap()
         Task { await control.send("gimbal", to: device.name, wait: wait, extra: args) }
+    }
+}
+
+// MARK: 设备页上面的实时画面（打开设备页就开始播，点全屏转横屏）
+
+struct InlinePlayer: View {
+    let device: Device
+    @ObservedObject var video: RemoteVideo
+    let fullscreen: () -> Void
+    @EnvironmentObject var devices: DeviceStore
+    @AppStorage("liveSound") private var sound = true
+    @State private var startedAt = Date()
+    @State private var saved = false
+
+    private var frame: UIImage? { Demo.on ? Demo.liveFrame(device) : (video.running ? video.frame : nil) }
+
+    var body: some View {
+        ZStack {
+            Color.black
+            if let f = frame {
+                Image(uiImage: f).resizable().scaledToFit()
+            } else {
+                if let snap = devices.snapshots[device.name] {
+                    Image(uiImage: snap).resizable().scaledToFit().opacity(0.35)
+                }
+                VStack(spacing: 10) {
+                    if video.running {
+                        ProgressView().tint(.white)
+                    } else {
+                        Image(systemName: "video.slash.fill").font(.title2).foregroundStyle(.white.opacity(0.7))
+                    }
+                    Text(video.note.isEmpty ? "正在连接…" : video.note)
+                        .font(.footnote).foregroundStyle(.white.opacity(0.85))
+                        .multilineTextAlignment(.center).lineLimit(3)
+                    if !video.running {
+                        Button("重新连接") { Haptics.tap(); LiveHub.shared.restart(device, sound: sound) }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
+                    }
+                }
+                .padding(20)
+            }
+        }
+        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+        .overlay(alignment: .topLeading) {
+            if frame != nil {
+                HStack(spacing: 6) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "circle.fill").font(.system(size: 6)).symbolEffect(.pulse)
+                        Text("实时")
+                    }
+                    .font(.caption2.weight(.bold)).foregroundStyle(.white)
+                    .padding(.horizontal, 7).padding(.vertical, 4)
+                    .background(Color(uiColor: .systemRed), in: Capsule())
+                    TimelineView(.periodic(from: startedAt, by: 1)) { ctx in
+                        let t = max(0, Int(ctx.date.timeIntervalSince(startedAt)))
+                        Text(String(format: "%02d:%02d", t / 60, t % 60))
+                            .font(.caption2.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
+                            .shadow(radius: 2)
+                    }
+                }
+                .padding(10)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            HStack(spacing: 10) {
+                if sound {
+                    GlassCircleButton(symbol: video.muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                      label: video.muted ? "打开声音" : "静音") { video.muted.toggle() }
+                } else {
+                    GlassCircleButton(symbol: "speaker.slash", label: "开声音") {
+                        sound = true; LiveHub.shared.restart(device, sound: true)
+                    }
+                }
+                GlassCircleButton(symbol: saved ? "checkmark" : "camera.viewfinder", label: "截图存相册") { capture() }
+                Spacer()
+                GlassCircleButton(symbol: "arrow.up.left.and.arrow.down.right", label: "全屏") { fullscreen() }
+            }
+            .padding(10)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture(count: 2) { fullscreen() }
+        .onChange(of: video.running) { if video.running { startedAt = Date() } }
+    }
+
+    private func capture() {
+        guard let img = frame else { return }
+        Haptics.success()
+        if !Demo.on {
+            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+            devices.setSnapshot(img, for: device.name)
+            EventStore.shared.add(target: device.name, action: "video", text: "实时画面截图（已存到相册）", outcome: .ok, image: img)
+        }
+        withAnimation { saved = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { saved = false } }
     }
 }

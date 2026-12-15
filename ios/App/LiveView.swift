@@ -1,13 +1,14 @@
 import SwiftUI
 import UIKit
 
-// 实时画面（全屏，深色）：画面铺满，控制条浮在上面（iOS 26 是液态玻璃）。
+// 实时画面（全屏，深色，打开就转横屏）：画面铺满，控制条浮在上面（iOS 26 是液态玻璃）。
+// 和控制台小图、设备页大画面看的是同一路（LiveHub），进出全屏画面不断。
 // 点一下画面藏起 / 显示控制条，两指捏合放大、拖动，双击还原。
 // 上面：关闭、设备名、「直播」和时长、画面数据开关；下面：声音、手电 / 夜视、截图、换镜头、设置。
 struct LiveView: View {
     let device: Device
     @EnvironmentObject var devices: DeviceStore
-    @StateObject private var video = RemoteVideo()
+    @ObservedObject var video: RemoteVideo
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage("liveFps") private var fps = 10
@@ -32,6 +33,8 @@ struct LiveView: View {
     @State private var startedAt = Date()
     @State private var flash = false
     @State private var toast = ""
+    @State private var holding = false
+    @State private var landscape = true
 
     private var isCamera: Bool { device.kind == .camera }
     private var frame: UIImage? { Demo.on ? Demo.liveFrame(device) : video.frame }
@@ -83,7 +86,7 @@ struct LiveView: View {
                         .font(.subheadline).foregroundStyle(.white.opacity(0.8))
                         .multilineTextAlignment(.center)
                     if !video.running && !Demo.on {
-                        Button("重新连接") { Haptics.tap(); start() }
+                        Button("重新连接") { Haptics.tap(); restart() }
                             .buttonStyle(.borderedProminent).controlSize(.large)
                     }
                 }
@@ -168,6 +171,11 @@ struct LiveView: View {
             Spacer()
             GlassCircleButton(symbol: "chart.bar.xaxis", label: "画面数据", active: showStats) {
                 withAnimation(.snappy) { showStats.toggle() }
+            }
+            GlassCircleButton(symbol: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
+                              label: landscape ? "转竖屏" : "转横屏") {
+                landscape.toggle()
+                Orientation.set(landscape ? .landscape : .portrait, rotate: landscape ? .landscapeRight : .portrait)
             }
         }
     }
@@ -344,20 +352,20 @@ struct LiveView: View {
 
     private func start() {
         startedAt = Date()
-        guard !Demo.on else { return }
-        video.start(target: device.name, seconds: 0, fps: fps, width: width, quality: Int(quality),
-                    sound: sound, lens: isCamera ? "back" : lens, compat: compat, flip: flip, stamp: stamp)
+        Orientation.set(.landscape, rotate: .landscapeRight)
+        guard !Demo.on, !holding else { return }
+        holding = true
+        LiveHub.shared.acquire(device, .full)
     }
 
     private func restart() {
         guard !Demo.on else { return }
-        video.stop()
-        start()
+        LiveHub.shared.restart(device, sound: sound)
     }
 
     private func finish() {
-        if !Demo.on, let img = video.frame { devices.setSnapshot(img, for: device.name) }
-        video.stop()
+        Orientation.set(.portrait, rotate: .portrait)
+        if holding { holding = false; LiveHub.shared.release(device, .full) }
     }
 
     private func capture() {

@@ -32,7 +32,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
-        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # 平时只竖屏（AppDelegate 管），全屏看画面、看回放时才转横屏
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
         # 移动侦测的录像、照片可以存到相册
         NSPhotoLibraryAddUsageDescription: 把监控拍的照片和录像存到相册

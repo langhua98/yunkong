@@ -28,7 +28,7 @@ struct ConsoleView: View {
                         Text("设备").font(.title3.weight(.semibold))
                         LazyVGrid(columns: columns, spacing: 12) {
                             ForEach(devices.devices) { d in
-                                NavigationLink(value: d) { DeviceCard(device: d) }
+                                NavigationLink(value: Route.device(d.name)) { DeviceCard(device: d) }
                                     .buttonStyle(PressStyle())
                                     .contextMenu { menu(d) }
                             }
@@ -50,6 +50,7 @@ struct ConsoleView: View {
         }
         .refreshable {
             devices.refreshAll()
+            LiveHub.shared.retryFailed()
             try? await Task.sleep(nanoseconds: 700_000_000)
         }
         .sheet(isPresented: $adding) { DeviceEditor(editing: nil) }
@@ -114,7 +115,7 @@ struct ConsoleView: View {
 
     @ViewBuilder private func menu(_ d: Device) -> some View {
         if d.kind.hasVideo {
-            NavigationLink(value: d) { Label("打开", systemImage: "rectangle.on.rectangle") }
+            NavigationLink(value: Route.device(d.name)) { Label("打开", systemImage: "rectangle.on.rectangle") }
         }
         Button { Task { await control.send("info", to: d.name, wait: 25) } } label: {
             Label("检查状态", systemImage: "arrow.clockwise")
@@ -153,40 +154,18 @@ struct ConsoleView: View {
     }
 }
 
-// MARK: 设备卡片
+// MARK: 设备卡片：上面是实时小画面（看不了时是上次画面），下面是名字
 
 struct DeviceCard: View {
     let device: Device
-    @EnvironmentObject var devices: DeviceStore
-    @ObservedObject private var control = RemoteControl.shared
 
     var body: some View {
-        let st = devices.status[device.name]
-        let presence = devices.presence(device.name)
         VStack(alignment: .leading, spacing: 0) {
-            DeviceThumbnail(image: devices.snapshots[device.name], kind: device.kind)
-                .overlay(alignment: .top) {
-                    HStack {
-                        MediaPill { StatusLabel(presence: presence, checking: control.isPending("info", on: device.name)) }
-                        Spacer()
-                        if let b = st?.battery {
-                            MediaPill { BatteryLabel(percent: b, charging: st?.charging).foregroundStyle(.white) }
-                        }
-                    }
-                    .padding(8)
-                }
-                .overlay(alignment: .bottomLeading) {
-                    if st?.torch == true {
-                        MediaPill {
-                            Label(device.kind == .camera ? "夜视" : "手电", systemImage: device.kind == .camera ? "moon.stars.fill" : "flashlight.on.fill")
-                                .font(.caption2.weight(.semibold))
-                        }
-                        .padding(8)
-                    }
-                }
+            LiveTile(device: device, video: LiveHub.shared.video(device.name))
             VStack(alignment: .leading, spacing: 2) {
                 Text(device.title).font(.headline).foregroundStyle(Theme.text).lineLimit(1)
-                Text(subtitle(st)).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
+                Text(device.title == device.name ? device.kind.short : "\(device.kind.short) · \(device.name)")
+                    .font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -197,12 +176,94 @@ struct DeviceCard: View {
         .accessibilityElement(children: .combine)
         .accessibilityHint("打开这台设备")
     }
+}
 
-    private func subtitle(_ st: DeviceStatus?) -> String {
-        var parts = [device.kind.short]
-        if device.title != device.name { parts.append(device.name) }
-        if let at = st?.snapshotAt { parts.append("画面 \(Format.ago(at))") }
-        return parts.joined(separator: " · ")
+/// 小画面：控制台在屏幕上时自动开一路低清晰度的实时画面（设置里可以改成只在 Wi-Fi 下播，或者不播）。
+/// 电量低、没插电的设备不自动播，省它的电；点进去再看。
+struct LiveTile: View {
+    let device: Device
+    @ObservedObject var video: RemoteVideo
+    @EnvironmentObject var devices: DeviceStore
+    @ObservedObject private var control = RemoteControl.shared
+    @ObservedObject private var net = Net.shared
+    @AppStorage("tilePreview") private var mode = "always"
+    @State private var holding = false
+
+    private var lowBattery: Bool { devices.status[device.name]?.lowBattery == true }
+
+    private var allowed: Bool {
+        guard device.kind.hasVideo, !lowBattery, mode != "off" else { return false }
+        return mode != "wifi" || net.onWiFi
+    }
+
+    private var liveFrame: UIImage? {
+        if Demo.on { return Demo.tileLive.contains(device.name) ? Demo.liveFrame(device) : nil }
+        return video.running ? video.frame : nil
+    }
+
+    var body: some View {
+        let st = devices.status[device.name]
+        let live = liveFrame != nil
+        DeviceThumbnail(image: liveFrame ?? devices.snapshots[device.name], kind: device.kind)
+            .overlay {
+                if holding && video.running && video.frame == nil {
+                    ProgressView().tint(.white)
+                        .padding(10).background(.black.opacity(0.35), in: Circle())
+                }
+            }
+            .overlay(alignment: .top) {
+                HStack {
+                    MediaPill {
+                        StatusLabel(presence: live ? .online : devices.presence(device.name),
+                                    checking: control.isPending("info", on: device.name))
+                    }
+                    Spacer()
+                    if let b = st?.battery {
+                        MediaPill { BatteryLabel(percent: b, charging: st?.charging).foregroundStyle(.white) }
+                    }
+                }
+                .padding(8)
+            }
+            .overlay(alignment: .bottomLeading) {
+                HStack(spacing: 6) {
+                    if live {
+                        HStack(spacing: 4) {
+                            Image(systemName: "circle.fill").font(.system(size: 6)).symbolEffect(.pulse)
+                            Text("实时")
+                        }
+                        .font(.caption2.weight(.bold)).foregroundStyle(.white)
+                        .padding(.horizontal, 7).padding(.vertical, 4)
+                        .background(Color(uiColor: .systemRed), in: Capsule())
+                    } else if device.kind.hasVideo && lowBattery {
+                        MediaPill { Label("电量低，点开再看", systemImage: "battery.25percent").font(.caption2.weight(.semibold)) }
+                    } else if let at = st?.snapshotAt {
+                        MediaPill { Text(Format.ago(at)).font(.caption2.weight(.semibold)) }
+                    }
+                    if st?.torch == true {
+                        MediaPill {
+                            Image(systemName: device.kind == .camera ? "moon.stars.fill" : "flashlight.on.fill")
+                                .font(.caption2.weight(.semibold))
+                                .accessibilityLabel(device.kind == .camera ? "夜视开着" : "手电开着")
+                        }
+                    }
+                }
+                .padding(8)
+            }
+            .onAppear { sync() }
+            .onDisappear {
+                if holding { LiveHub.shared.release(device, .tile); holding = false }
+            }
+            .onChange(of: allowed) { sync() }
+    }
+
+    private func sync() {
+        if allowed && !holding {
+            holding = true
+            LiveHub.shared.acquire(device, .tile)
+        } else if !allowed && holding {
+            holding = false
+            LiveHub.shared.release(device, .tile)
+        }
     }
 }
 

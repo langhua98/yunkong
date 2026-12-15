@@ -22,9 +22,16 @@ enum Demo {
         }
     }
 
-    static var startPath: [Device] {
-        ["device", "live"].contains(screen) ? [devices[0]] : []
+    static var startPath: [Route] {
+        switch screen {
+        case "device", "live": [.device("监控")]
+        case "playback": [.device("A"), .playback("A")]
+        default: []
+        }
     }
+
+    /// 控制台上这几台的小图在「实时」
+    static let tileLive: Set<String> = ["监控", "A"]
 
     /// 放一条「正在执行」，控制台和事件页才看得到那一块
     @MainActor static func prepare() {
@@ -86,6 +93,26 @@ enum Demo {
         imgs[list[5].id] = cameraScene
         return (list, imgs)
     }
+
+    // MARK: 录像（回放页）
+
+    static let recordings: [MonitorEvent] = {
+        let now = Date()
+        func r(_ ago: TimeInterval, _ dur: Int, _ labels: String, _ seed: Int, night: Bool = false, sound: Bool = false,
+               cloud: Bool = true) -> MonitorEvent {
+            MonitorEvent(name: "demo-\(Int(ago))", at: now.addingTimeInterval(-ago), dur: dur, motions: 2, video: !sound,
+                         uploaded: cloud ? "/demo" : "", size: 1 << 20, labels: labels, sound: sound,
+                         thumb: Demo.room(seed, night: night))
+        }
+        return [
+            r(600, 42_000, "人×1", 1),
+            r(2_700, 18_000, "猫", 1),
+            r(5_400, 9_000, "", 1, sound: true, cloud: false),
+            r(9_000, 65_000, "人×2", 0),
+            r(86_400 + 3_000, 31_000, "人×1", 2, night: true),
+            r(86_400 + 9_000, 12_000, "", 2, night: true, cloud: false),
+        ]
+    }()
 
     // MARK: 画面（代码画一间屋子，像监控拍的）
 

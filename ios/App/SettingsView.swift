@@ -9,6 +9,7 @@ struct SettingsView: View {
     @State private var resultOK = false
     @State private var adding = false
     @State private var editing: Device?
+    @AppStorage("tilePreview") private var tilePreview = "always"
 
     var body: some View {
         Form {
@@ -45,6 +46,18 @@ struct SettingsView: View {
                 Text("配对口令")
             } footer: {
                 Text("要和被控端（法莉娅、Vania、家里电脑的监控桥接）填的一样，不一样它会拒绝。")
+            }
+
+            Section {
+                Picker("小图实时画面", selection: $tilePreview) {
+                    Text("一直播").tag("always")
+                    Text("只在 Wi-Fi 下").tag("wifi")
+                    Text("不播").tag("off")
+                }
+            } header: {
+                Text("控制台")
+            } footer: {
+                Text("控制台上每台设备的小图自动播低清晰度的实时画面（不带声音）；离开控制台、App 退到后台就停。电量低、没插电的设备不自动播，省它的电。选「不播」就只显示上次的画面。")
             }
 
             Section {

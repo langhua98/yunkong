@@ -21,7 +21,7 @@ c.sort(key=lambda t: (t[0], t[1]))
 x = c[-1][2]
 print(x["udid"], x["name"])
 ')
-echo "模拟器：$name（$udid）"
+echo "模拟器：${name}（${udid}）"
 
 xcrun simctl boot "$udid" 2>/dev/null || true
 xcrun simctl bootstatus "$udid" -b
@@ -31,7 +31,7 @@ xcrun simctl install "$udid" "$app"
 
 for mode in light dark; do
   xcrun simctl ui "$udid" appearance "$mode"
-  for s in console device live events settings add; do
+  for s in console device live playback events settings add; do
     xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
     xcrun simctl launch "$udid" "$bundle" -demo -screen "$s" -AppleLanguages "(zh-Hans)" -AppleLocale zh_CN >/dev/null
     sleep 6
