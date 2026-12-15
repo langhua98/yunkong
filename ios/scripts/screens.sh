@@ -46,7 +46,7 @@ for mode in light dark; do
     done
     sleep 5
     xcrun simctl io "$udid" screenshot "$out/$mode-$s.png" >/dev/null 2>&1
-    echo "截好 $mode-$s（画出来了：$shown）"
+    echo "截好 ${mode}-${s}（画出来了：${shown}）"
   done
 done
 ls -la "$out"
