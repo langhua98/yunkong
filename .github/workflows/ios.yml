@@ -32,7 +32,15 @@ jobs:
           sudo xcode-select -s "$xcode"
           xcodebuild -version
       - name: Install XcodeGen and ldid
-        run: brew install xcodegen ldid
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: "1"
+        run: |
+          # Intel Mac 上 ldid 没有现成的包，要现场编；顺带升级的依赖偶尔「链接」那一步报错，
+          # 但 ldid 本身已经装好了，所以不看 brew 的退出码，只看两个工具能不能用
+          brew install xcodegen ldid || echo "::warning::brew 报错了，下面检查工具能不能用"
+          xcodegen --version
+          command -v ldid
       - name: Build
         working-directory: ios
         run: |
