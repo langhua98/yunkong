@@ -10,7 +10,6 @@ final class RemoteControl: ObservableObject {
     static let shared = RemoteControl()
 
     @Published private(set) var pending: [PendingCommand] = []
-    @Published private(set) var replies: [RemoteReply] = []
 
     /// 还在等回执的指令
     struct PendingCommand: Identifiable {
@@ -23,25 +22,27 @@ final class RemoteControl: ObservableObject {
 
     var sending: Bool { !pending.isEmpty }
     func isPending(_ action: String) -> Bool { pending.contains { $0.action == action } }
+    func isPending(_ action: String, on target: String) -> Bool { pending.contains { $0.action == action && $0.target == target } }
+    func isBusy(_ target: String) -> Bool { pending.contains { $0.target == target } }
 
     private init() {}
 
-    struct RemoteReply: Identifiable {
-        let id = UUID()
-        let at: String
-        let action: String
-        let text: String
-        var image: UIImage?
+    /// 演示模式（截图用）：放一条「正在执行」
+    func demoPending(_ action: String, _ target: String) {
+        pending.append(PendingCommand(id: "demo-\(action)", action: action, target: target,
+                                      started: Date().addingTimeInterval(-6), received: true))
     }
 
-    /// extra：别的字段原样放进指令（比如云台的 action、yaw、pitch）
+    /// extra：别的字段原样放进指令（比如云台的 action、yaw、pitch）。
+    /// 回执、失败都记进事件（EventStore）和设备状态（DeviceStore）。返回 true = 收到了对方的回执。
+    @discardableResult
     func send(_ action: String, to target: String,
               lens: String? = nil, seconds: Int? = nil, on: Bool? = nil, wait: TimeInterval = 90,
-              extra: [String: Any] = [:]) async {
+              extra: [String: Any] = [:]) async -> Bool {
         let s = Store.shared
         let dev = target.trimmingCharacters(in: .whitespaces)
-        guard !dev.isEmpty else { log("先填要控制的设备名"); return }
-        guard !s.cloudToken.isEmpty else { log("先在设置里填小橘云盘令牌"); return }
+        guard !dev.isEmpty else { log("先选要控制的设备"); return false }
+        guard !s.cloudToken.isEmpty else { log("先在设置里填小橘云盘令牌", target: dev, action: action); return false }
 
         // 发指令要写云盘。直接用主云盘令牌（需带写权限），不依赖「整理令牌」那个字段，省得填错。
         let cf = CloudFiles(base: s.cloudURL.isEmpty ? Store.defaultCloudURL : s.cloudURL,
@@ -70,22 +71,24 @@ final class RemoteControl: ObservableObject {
             viaRelay = false
         } catch {
             guard let info = RemoteBackup.info(dev) else {
-                log("发送失败：\(error.localizedDescription)。备用通道还没准备好：云盘正常时给这台设备发过一次指令，才会取到备用通道的密钥。")
-                return
+                log("发送失败：\(error.localizedDescription)。备用通道还没准备好：云盘正常时给这台设备发过一次指令，才会取到备用通道的密钥。",
+                    target: dev, action: action)
+                return false
             }
             do {
                 try await RemoteBackup.send(info, cmd)
                 backup = info
-                log("云盘连不上（\(error.localizedDescription)），改走备用通道，手机切过来可能要等一会儿")
+                log("云盘连不上（\(error.localizedDescription)），改走备用通道，手机切过来可能要等一会儿",
+                    target: dev, action: action, outcome: .note)
             } catch {
-                log("发送失败：云盘和备用通道都连不上（\(error.localizedDescription)）"); return
+                log("发送失败：云盘和备用通道都连不上（\(error.localizedDescription)）", target: dev, action: action); return false
             }
         }
         if !viaRelay {
             do {
                 try await cf.upload(inbox, jsonData(cmd))
             } catch {
-                log("发送失败：\(error.localizedDescription)"); return
+                log("发送失败：\(error.localizedDescription)", target: dev, action: action); return false
             }
         }
         let sentAt = Date()
@@ -100,19 +103,21 @@ final class RemoteControl: ObservableObject {
                     if let self, let i = self.pending.firstIndex(where: { $0.id == id }) { self.pending[i].received = true }
                 }
             }
-            guard pending.contains(where: { $0.id == id }) else { return }   // 被取消了
+            guard pending.contains(where: { $0.id == id }) else { return false }   // 被取消了
             if let r {
-                await present(action: action, receipt: r, cf: cf, took: Date().timeIntervalSince(sentAt), via: "，走的备用通道")
-            } else {
-                log("\(label(action))：备用通道等不到回执。手机可能没开待命、没联网，或者还没升级到 0.31。")
+                await present(action: action, target: dev, receipt: r, cf: cf,
+                              took: Date().timeIntervalSince(sentAt), via: "，走的备用通道")
+                return true
             }
-            return
+            log("\(label(action))：备用通道等不到回执。手机可能没开待命、没联网，或者还没升级到 0.31。", target: dev, action: action)
+            DeviceStore.shared.noAnswer(dev)
+            return false
         }
 
         // 等回执（一般最多 90 秒；模型测速要一分多钟）。对方说「收到了」以后再多等一会儿
         var deadline = Date().addingTimeInterval(wait)
         while Date() < deadline {
-            guard pending.contains(where: { $0.id == id }) else { return }   // 被取消了
+            guard pending.contains(where: { $0.id == id }) else { return false }   // 被取消了
             var got: [[String: Any]] = []
             if viaRelay {
                 let left = max(1, min(25, Int(deadline.timeIntervalSinceNow)))
@@ -128,22 +133,24 @@ final class RemoteControl: ObservableObject {
                 }
             }
             if let r = got.first(where: { ($0["pending"] as? Bool) != true }) {
-                await present(action: action, receipt: r, cf: cf,
+                await present(action: action, target: dev, receipt: r, cf: cf,
                               took: Date().timeIntervalSince(sentAt), via: viaRelay ? "" : "，走的文件信箱")
-                return
+                return true
             }
             if !got.isEmpty, let i = pending.firstIndex(where: { $0.id == id }), !pending[i].received {
                 pending[i].received = true
                 deadline = max(deadline, Date().addingTimeInterval(max(wait, 120)))
             }
         }
-        log("\(label(action))：等不到回执。确认对方开着待命、口令和设备名一致。")
+        log("\(label(action))：等不到回执。确认对方开着待命、口令和设备名一致。", target: dev, action: action)
+        DeviceStore.shared.noAnswer(dev)
+        return false
     }
 
     /// 不等这条了；对方是安卓 0.11+ 的话，那边也停下来（测速、录音之类）。
     func cancel(_ p: PendingCommand) async {
         pending.removeAll { $0.id == p.id }
-        log("\(label(p.action))：已取消")
+        log("\(label(p.action))：已取消", target: p.target, action: p.action, outcome: .note)
         let s = Store.shared
         let cf = CloudFiles(base: s.cloudURL.isEmpty ? Store.defaultCloudURL : s.cloudURL,
                             readToken: s.cloudToken, writeToken: s.cloudToken)
@@ -154,12 +161,15 @@ final class RemoteControl: ObservableObject {
         }
     }
 
-    func label(_ action: String) -> String {
+    func label(_ action: String) -> String { Self.label(action) }
+
+    nonisolated static func label(_ action: String) -> String {
         ["photo": "拍照", "audio": "录音", "location": "定位", "torch": "手电筒", "ring": "响铃",
-         "info": "设备信息", "bench": "模型测速", "vibrate": "震动", "gimbal": "云台", "update": "更新"][action] ?? action
+         "info": "设备信息", "bench": "模型测速", "vibrate": "震动", "gimbal": "云台", "update": "更新",
+         "video": "实时画面", "cancel": "取消", "提示": "提示"][action] ?? action
     }
 
-    private func present(action: String, receipt: [String: Any], cf: CloudFiles,
+    private func present(action: String, target: String, receipt: [String: Any], cf: CloudFiles,
                          took: TimeInterval, via: String) async {
         var text = (receipt["text"] as? String) ?? ""
         text += String(format: "\n（%.1f 秒%@）", took, via)
@@ -172,14 +182,15 @@ final class RemoteControl: ObservableObject {
                 image = UIImage(data: d)
             }
         }
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
-        replies.insert(RemoteReply(at: f.string(from: Date()), action: action, text: text, image: image), at: 0)
-        if replies.count > 50 { replies.removeLast(replies.count - 50) }
+        // 被控端说做不了（口令不对、不支持）时回执里 ok 是 false；没有这个字段的当成功
+        let ok = (receipt["ok"] as? Bool) ?? true
+        DeviceStore.shared.heard(from: target, action: action, text: text, image: image)
+        EventStore.shared.add(target: target, action: action, text: text, outcome: ok ? .ok : .failed, image: image)
     }
 
-    private func log(_ s: String) {
-        let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
-        replies.insert(RemoteReply(at: f.string(from: Date()), action: "提示", text: s, image: nil), at: 0)
+    /// 没收到回执的情况（发不出去、等不到、取消）也记进事件
+    private func log(_ s: String, target: String = "", action: String = "提示", outcome: ConsoleEvent.Outcome = .failed) {
+        EventStore.shared.add(target: target, action: action, text: s, outcome: outcome, image: nil)
     }
 
     private func jsonData(_ obj: [String: Any]) -> Data {

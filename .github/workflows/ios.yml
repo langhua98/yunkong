@@ -75,3 +75,31 @@ jobs:
             exit 0
           fi
           python3 scripts/upload_package.py "$IPA" XiaojuYunkong-
+
+  # 模拟器截图：每一页浅色、深色各一张（演示数据），在 Actions 这次运行的 Artifacts 里下载「screens」
+  screens:
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Build for the simulator
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild -project Yunkong.xcodeproj -scheme Yunkong -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            ONLY_ACTIVE_ARCH=YES ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+          codesign --force --sign - --timestamp=none build/Build/Products/Debug-iphonesimulator/Yunkong.app
+      - name: Take screenshots
+        working-directory: ios
+        run: bash scripts/screens.sh build/Build/Products/Debug-iphonesimulator/Yunkong.app shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: screens
+          path: ios/shots
