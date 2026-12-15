@@ -26,6 +26,7 @@ enum Demo {
         switch screen {
         case "device", "live": [.device("监控")]
         case "playback": [.device("A"), .playback("A")]
+        case "timeline", "recset": [.device("监控"), .playback("监控")]
         default: []
         }
     }
@@ -112,6 +113,30 @@ enum Demo {
             r(86_400 + 3_000, 31_000, "人×1", 2, night: true),
             r(86_400 + 9_000, 12_000, "", 2, night: true, cloud: false),
         ]
+    }()
+
+    /// 监控「全天」时间轴：今天 0 点到现在每 10 分钟一段（凌晨断过半小时），最后一段正在录；有动静的几段
+    static let timeline: RecDay = {
+        let cal = Calendar.current
+        let now = Date()
+        let start = cal.startOfDay(for: now)
+        var segs: [RecPiece] = []
+        var t = start
+        while t < now.addingTimeInterval(-600) {
+            let h = cal.component(.hour, from: t), m = cal.component(.minute, from: t)
+            if !(h == 3 && (10..<40).contains(m)) {
+                segs.append(RecPiece(name: "全天-\(Int(t.timeIntervalSince1970))", at: t, dur: 600, path: "/demo"))
+            }
+            t = t.addingTimeInterval(600)
+        }
+        segs.append(RecPiece(name: "全天-live", at: t, dur: now.timeIntervalSince(t), path: "", live: true))
+        let evs = [1.2, 6.9, 7.4, 8.1, 12.6, 13.0].compactMap { hrs -> RecPiece? in
+            let at = start.addingTimeInterval(hrs * 3600)
+            return at < now ? RecPiece(name: "动静-\(hrs)", at: at, dur: 40 + hrs * 3, path: "/demo") : nil
+        }
+        return RecDay(day: RecDay.today, segments: segs, events: evs,
+                      days: [RecDay.today, RecDay.fmt.string(from: now.addingTimeInterval(-86_400)),
+                             RecDay.fmt.string(from: now.addingTimeInterval(-2 * 86_400))])
     }()
 
     // MARK: 画面（代码画一间屋子，像监控拍的）

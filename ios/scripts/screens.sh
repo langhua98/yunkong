@@ -31,7 +31,7 @@ xcrun simctl install "$udid" "$app"
 
 for mode in light dark; do
   xcrun simctl ui "$udid" appearance "$mode"
-  for s in console device live playback events settings add; do
+  for s in console device live playback timeline recset events settings add; do
     xcrun simctl terminate "$udid" "$bundle" 2>/dev/null || true
     xcrun simctl launch "$udid" "$bundle" -demo -screen "$s" -AppleLanguages "(zh-Hans)" -AppleLocale zh_CN >/dev/null
     # 慢的 Mac（Intel）上 App 好几秒才画出来：一直截，直到不是纯色的启动画面（纯色截图只有七八十 KB），
