@@ -4,26 +4,28 @@
 
 2026-12-15 从 [langhua98/meta-work](https://github.com/langhua98/meta-work)（提交 `55bc48c`）搬过来，**带着提交历史**（`git log -- ios/Remote` 能看到每个文件是怎么一步步改过来的）。meta-work 里的那份**没删**，小橘推送还在用。
 
+## 小橘云控 App（iPhone）
+
+单独的 iPhone 云控 App，和小橘推送「工具 → 云控」功能一样：发指令、实时画面（带声音）、移动侦测、备用通道。两个 App 可以同时装。
+
+- **下载**（没签名，用 SideStore 或自己的证书签名后安装）：https://github.com/langhua98/yunkong/releases/download/yunkong-ios/XiaojuYunkong-latest.ipa
+- 第一次打开：点右上角齿轮，填小橘云盘地址（空着 = 家里电脑）、`xa_` 令牌（要有上传权限）、配对口令，点「试一下」看能不能连上。令牌和小橘推送是分开存的，这里要再填一次。
+- 改了 `ios/` 推到 main，GitHub Actions（`.github/workflows/ios.yml`）会在 Mac 上自动编，新 ipa 发到 Release「yunkong-ios」。仓库加了 secret `XIAOJU_TOKEN` 的话还会传到小橘云盘「软件包」。
+- 要求 iOS 17 以上。
+
 ## 目录
 
 | 目录 | 是什么 | 原来在 meta-work 的 |
 |---|---|---|
-| `ios/Remote/` | iPhone 控制端（SwiftUI）：发指令、实时画面（H.264 硬解 + 声音对齐）、移动侦测、备用通道 | `src/xiaoju-push/App/Remote/` |
-| `ios/Shared/` | 云控用到的两个共用文件：`Theme.swift`（颜色、震动、卡片样式）、`CloudFiles.swift`（小橘云盘文件客户端，拿回执里的照片、录音、录像） | `src/xiaoju-push/App/Theme.swift`、`Assistant/CloudFiles.swift` |
+| `ios/App/` | App 入口、设置页、`Store`（云盘地址、令牌、口令）、钥匙串、图标 | 新写的 |
+| `ios/Remote/` | 云控页面（SwiftUI）：发指令、实时画面（H.264 硬解 + 声音对齐）、移动侦测、备用通道 | `src/xiaoju-push/App/Remote/` |
+| `ios/Shared/` | 从小橘推送拿来的共用文件：`Theme.swift`（颜色、震动、卡片样式）、`CloudFiles.swift`（小橘云盘文件客户端，拿回执里的照片、录音、录像） | `src/xiaoju-push/App/Theme.swift`、`Assistant/CloudFiles.swift` |
+| `ios/project.yml` | XcodeGen 工程配置 | 新写的 |
 | `scripts/遥控/` | 电脑上发指令的脚本 `遥控.py`，加本地链路测试（假云盘、假被控端、假 ntfy） | `scripts/遥控/` |
+| `scripts/upload_package.py` | 把编好的安装包传到小橘云盘「软件包」，建直链 | `scripts/upload_package.py` |
 | `web/` | 网页版云控，加给 xiaoju-cloud 的直播通道补丁（见 `web/README.md`） | `web/yunkong/` |
 
-## 写新 App 要补的东西
-
-iOS 代码在小橘推送里只是其中一页（入口是 `RemoteView()`）。单独拿出来以后，还缺下面这些。它们都在 meta-work 的小橘推送里，照着写或者拷过来就行：
-
-- `Store.shared`（`ObservableObject`）：`cloudURL`、`cloudToken`、`remotePair` 三个 `@Published` 字段；另外要有 `Store.defaultCloudURL`（默认 `https://node.tail823dbd.ts.net`）。出处 `src/xiaoju-push/App/Store.swift`。
-- `Keychain.read(_:)` / `Keychain.write(_:_:)`：令牌、口令、备用通道密钥存钥匙串。在同一个 `Store.swift` 的开头。
-- `PushEngine.clean(_:)`（把路径拆成段，3 行）和 `PushError`：`CloudFiles.swift` 要用。出处 `src/xiaoju-push/App/PushEngine.swift`。
-- Info.plist 里要加：
-  - `NSLocalNetworkUsageDescription` 和 ATS 的 `NSAllowsLocalNetworking`：实时画面同一个 Wi-Fi 时会直连对方手机的 `ws://局域网地址`；
-  - `NSPhotoLibraryAddUsageDescription`：移动侦测的录像可以存进相册。
-- 小橘推送的最低系统要求是 iOS 17。
+`ios/Remote/` 和 `ios/Shared/` 尽量不改，和小橘推送保持一样，那边改了可以直接覆盖过来。App 要的东西都放在 `ios/App/`：`Store.swift`（字段名和小橘推送一样）、`Compat.swift`（`CloudFiles.swift` 要用的 `PushError` 和 `PushEngine.clean`）。
 
 ## 测试（电脑脚本）
 

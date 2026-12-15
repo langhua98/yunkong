@@ -1,0 +1,77 @@
+# 编小橘云控（iPhone App）：没签名的 ipa 发到 Release「yunkong-ios」，
+# 仓库有 secret XIAOJU_TOKEN 时再传到小橘云盘 /软件包/。
+name: Build 小橘云控 app
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "用哪种 Mac（macos-26 排不上时换 macos-15-intel）"
+        default: macos-26
+  push:
+    paths:
+      - "ios/**"
+      - ".github/workflows/ios.yml"
+      - "scripts/upload_package.py"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: yunkong-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-26' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pick the newest Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+      - name: Install XcodeGen and ldid
+        run: brew install xcodegen ldid
+      - name: Build
+        working-directory: ios
+        run: |
+          xcodegen generate
+          xcodebuild -project Yunkong.xcodeproj -scheme Yunkong -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" build
+          app=build/Build/Products/Release-iphoneos/Yunkong.app
+          # 假签名，SideStore 装的时候会用自己的 Apple ID 重签
+          ldid -S "$app/Yunkong"
+          [ -f "$app/Assets.car" ] || { echo "::error::图标没编进 App（Assets.car 不在）"; exit 1; }
+          mkdir Payload && cp -R "$app" Payload/
+          version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")
+          ipa="XiaojuYunkong-$version-build$GITHUB_RUN_NUMBER.ipa"
+          zip -qry "$GITHUB_WORKSPACE/$ipa" Payload
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "IPA=$ipa" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.IPA }}
+          path: ${{ env.IPA }}
+      - name: Publish to the yunkong-ios release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete yunkong-ios --yes --cleanup-tag || true
+          cp "$IPA" XiaojuYunkong-latest.ipa
+          gh release create yunkong-ios "$IPA" XiaojuYunkong-latest.ipa --prerelease \
+            --title "小橘云控 ${VERSION}（构建 ${GITHUB_RUN_NUMBER}）" \
+            --notes "没签名的测试版（${GITHUB_REF_NAME} ${GITHUB_SHA::7}），用 SideStore 或自己的证书签名后安装。见 README.md。"
+      - name: Upload to 小橘云盘 /软件包/
+        if: github.ref == 'refs/heads/main'
+        env:
+          XIAOJU_TOKEN: ${{ secrets.XIAOJU_TOKEN }}
+        run: |
+          if [ -z "$XIAOJU_TOKEN" ]; then
+            echo "::warning::仓库没有 secret XIAOJU_TOKEN（有写权限的 xa_ 令牌），这次没传到小橘云盘。要自动传就在 Settings → Secrets and variables → Actions 里加上。"
+            exit 0
+          fi
+          python3 scripts/upload_package.py "$IPA" XiaojuYunkong-

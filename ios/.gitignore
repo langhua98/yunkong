@@ -1,0 +1,6 @@
+# xcodegen 生成的，不进仓库
+Yunkong.xcodeproj/
+App/Info.plist
+build/
+Payload/
+*.ipa
