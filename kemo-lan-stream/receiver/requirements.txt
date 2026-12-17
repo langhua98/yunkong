@@ -1,0 +1,10 @@
+# 接收端依赖（Python 3.8+）
+#
+# 解密用 cryptography（AES-128-CBC）。若你的 kemo_pull.py 用的是 pycryptodome，
+# 另外安装它即可：pip install pycryptodome
+cryptography>=3.4
+
+# 实时播放需要系统装 FFmpeg（提供 ffplay），不是 pip 包：
+#   Windows: https://www.gyan.dev/ffmpeg/builds/  或  winget install Gyan.FFmpeg
+#   macOS:   brew install ffmpeg
+#   Linux:   apt install ffmpeg / dnf install ffmpeg

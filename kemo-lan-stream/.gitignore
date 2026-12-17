@@ -1,0 +1,19 @@
+# 交叉编译产物（必须由 musl 工具链本地构建，不入库）
+device/rtp_hook.so
+*.o
+
+# 抓包 / 裸流输出
+*.h264
+*.h265
+output.*
+cap.*
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# 设备运行期文件（本就在 /tmp，不会进仓库，这里只为防手滑）
+hook.log
+kemo-deploy/
