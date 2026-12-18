@@ -7,6 +7,9 @@ import UIKit
 // - 只有小图在看：低清晰度、低帧率、不要声音（省流量）；
 // - 有大画面在看：按「画面设置」里的清晰度、帧率，要不要声音也按设置；
 // - 没人看了 1.5 秒才真的停（从控制台点进设备页时画面不断）。
+// - 监控（家里电脑的桥接）一开始就向它要声音，小图里只是不播：点进设备页、回到控制台、开关声音都不用重新连。
+//   以前点进设备页要声音就得重开一路，桥接收到新指令要把监控的直播停了重开、再等关键帧，
+//   这几秒一直卡在「对方开始推流了…」；回控制台又重开一次。声音只有 8 kHz μ-law（约 64 kbps），比画面小得多。
 @MainActor
 final class LiveHub: ObservableObject {
     static let shared = LiveHub()
@@ -47,7 +50,7 @@ final class LiveHub: ObservableObject {
         } else if use == .full && (fulls[d.name] ?? 0) == 1 {
             // 小图在播，点进来了：要声音就重开一路带声音的，不要就把清晰度、帧率调上去
             let p = LivePrefs.fullParams(d.kind)
-            if LivePrefs.sound && withSound[d.name] != true { restart(d, sound: true) }
+            if LivePrefs.sound && withSound[d.name] != true { setSound(d, true) }
             else if !p.isEmpty { v.adjust(p) }
         }
     }
@@ -74,12 +77,19 @@ final class LiveHub: ObservableObject {
         if (tiles[name] ?? 0) == 0 && (fulls[name] ?? 0) == 0 {
             stop(name)
         } else if (fulls[name] ?? 0) == 0 && v.running {
-            if withSound[name] == true { restart(d, sound: false) }
+            if withSound[name] == true { setSound(d, false) }
             else if d.kind != .camera { v.adjust(LivePrefs.tileParams) }   // 监控的清晰度是固定的
         }
     }
 
-    /// 大画面里开关声音：要重新连一次
+    /// 开关声音：监控只换本机播不播；别的设备（安卓要开关麦克风、换清晰度）重新连一次
+    func setSound(_ d: Device, _ on: Bool) {
+        guard !Demo.on else { return }
+        if d.kind == .camera, players[d.name]?.setSound(on) == true { withSound[d.name] = on; return }
+        restart(d, sound: on)
+    }
+
+    /// 重新连一次（连不上时的「重新连接」）
     func restart(_ d: Device, sound: Bool) {
         guard !Demo.on else { return }
         players[d.name]?.stop()
@@ -114,6 +124,7 @@ final class LiveHub: ObservableObject {
         let p = full ? LivePrefs.full : LivePrefs.tile
         withSound[d.name] = sound
         v.start(target: d.name, seconds: 0, fps: p.fps, width: p.width, quality: p.quality, sound: sound,
+                requestAudio: d.kind == .camera ? true : sound,
                 lens: d.kind == .camera ? "back" : LivePrefs.lens, compat: LivePrefs.compat,
                 flip: LivePrefs.flip, stamp: LivePrefs.stamp)
     }

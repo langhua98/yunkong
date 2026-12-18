@@ -227,7 +227,7 @@ struct LiveView: View {
                     video.muted.toggle()
                 }
             } else {
-                barButton("speaker.slash", "开声音（会重新连接）") { sound = true; restart() }
+                barButton("speaker.slash", isCamera ? "开声音" : "开声音（会重新连接）") { sound = true; applySound() }
             }
             barButton(isCamera ? "moon.stars.fill" : (torch ? "flashlight.on.fill" : "flashlight.off.fill"),
                       isCamera ? "夜视" : "手电", on: torch, onColor: isCamera ? Color(uiColor: .systemIndigo) : Color(uiColor: .systemYellow),
@@ -319,7 +319,7 @@ struct LiveView: View {
                         Toggle("兼容模式（JPEG）", isOn: $compat)
                             .onChange(of: compat) { video.adjust(["codec": compat ? "jpeg" : "h264"]) }
                     } footer: {
-                        Text("声音和画面同步，按网络情况自动缓冲 0.1～0.6 秒，改了会重新连接。兼容模式费流量、没那么流畅，H.264 画面不对时才用。")
+                        Text("声音和画面同步，按网络情况自动缓冲 0.1～0.6 秒，改了会重新连接（监控不用）。兼容模式费流量、没那么流畅，H.264 画面不对时才用。")
                     }
                 }
             }
@@ -331,7 +331,7 @@ struct LiveView: View {
     }
 
     private var soundBinding: Binding<Bool> {
-        Binding(get: { sound }, set: { v in sound = v; restart() })
+        Binding(get: { sound }, set: { v in sound = v; applySound() })
     }
 
     private func widthName(_ w: Int) -> String { [320: "流畅", 480: "标准", 640: "高清", 960: "超清"][w] ?? "\(w)" }
@@ -361,6 +361,12 @@ struct LiveView: View {
     private func restart() {
         guard !Demo.on else { return }
         LiveHub.shared.restart(device, sound: sound)
+    }
+
+    /// 开关声音（监控不用重新连）
+    private func applySound() {
+        guard !Demo.on else { return }
+        LiveHub.shared.setSound(device, sound)
     }
 
     private func finish() {

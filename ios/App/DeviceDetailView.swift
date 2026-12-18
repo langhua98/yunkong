@@ -481,7 +481,7 @@ struct InlinePlayer: View {
                                       label: video.muted ? "打开声音" : "静音") { video.muted.toggle() }
                 } else {
                     GlassCircleButton(symbol: "speaker.slash", label: "开声音") {
-                        sound = true; LiveHub.shared.restart(device, sound: true)
+                        sound = true; LiveHub.shared.setSound(device, true)
                     }
                 }
                 GlassCircleButton(symbol: saved ? "checkmark" : "camera.viewfinder", label: "截图存相册") { capture() }

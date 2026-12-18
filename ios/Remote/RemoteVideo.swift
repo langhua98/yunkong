@@ -46,8 +46,19 @@ final class RemoteVideo: ObservableObject {
     private static let viaServer = "经服务器"
     private static let viaRelay = "经 Hugging Face 中转"
     private var relayOK = false      // 对方也在往 Hugging Face 中转推（回执里 relay = true，安卓 0.43+）
+    // 第几次开播：重新开播（stop 再 start）时，上一次还没退出的收消息、解码、等回执都靠它认出自己已经过时。
+    // 以前只看 running：重开后 running 又是 true，上一次的收消息循环会接到新连接上，两个循环抢消息，
+    // 上一次结束时还会把新的这次也标成停了
+    private var gen = 0
+    /// 开播时向对方要了声音（监控一直要，播不播在本机决定，开关声音不用重新连）
+    private(set) var audioRequested = false
 
+    private func live(_ g: Int) -> Bool { running && gen == g }
+
+    /// sound：本机播不播声音；requestAudio：向对方要不要声音（不填和 sound 一样）。
+    /// 要了声音但先不播，之后用 setSound 开关，不用重新连。
     func start(target: String, seconds: Int, fps wantFps: Int, width: Int, quality: Int, sound: Bool = false,
+               requestAudio: Bool? = nil,
                lens: String = "back", compat: Bool = false, flip: Bool = false, stamp: Bool = true) {
         guard !running else { return }
         let s = Store.shared
@@ -55,33 +66,29 @@ final class RemoteVideo: ObservableObject {
         guard !dev.isEmpty else { note = "先填设备名"; return }
         guard !s.cloudToken.isEmpty else { note = "先在设置里填云盘令牌"; return }
 
+        gen += 1
+        let g = gen
+        let wantAudio = sound || requestAudio == true
         running = true; frame = nil; frames = 0; fps = 0; note = "连接直播通道…"
-        withAudio = sound; pending = []; timeline = LiveTimeline(delay: 200); tip = ""
+        withAudio = false; pending = []; timeline = LiveTimeline(delay: 200); tip = ""
         decodeTail = nil; decoding = 0; needKey = false; audioSeen = false
         codec = ""; kbps = 0; bufferMs = 0; serverH264 = false; askedH264 = false; route = ""; relayOK = false
         decoder = LiveH264Decoder(); bytes = (Date(), 0)
+        audioRequested = wantAudio
         self.target = dev
-        if sound {
-            audio = try? LiveAudio()
-            audio?.volume = muted ? 0 : 1
-            display = Task { [weak self] in
-                while let self, self.running {
-                    self.showDue()
-                    try? await Task.sleep(nanoseconds: 15_000_000)
-                }
-            }
-        }
+        if sound { enableAudio() }
         let relay = RemoteRelay(base: s.cloudURL, token: s.cloudToken)
         let id = idString()
         var base: [String: Any] = ["id": id, "do": "video", "lens": lens,
                                    "fps": wantFps, "width": width, "quality": quality,
-                                   "av": true, "audio": sound,
+                                   "av": true, "audio": wantAudio,
                                    // 上下翻转、日期时间戳（安卓 0.17+，那边会记住，侦测录像也照这个来）
                                    "flip": flip, "stamp": stamp]
         base["pair"] = s.pair(for: target)
         let firstCmd = base
 
         task = Task {
+            guard live(g) else { return }
             var cmd = firstCmd
             // 每次随机一个房间名，放在指令里，别人猜不到
             let room = "遥控/\(dev)/视频/" + UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16).lowercased()
@@ -98,18 +105,27 @@ final class RemoteVideo: ObservableObject {
                 do { hello = try await w.receive(); break } catch {
                     let code = (w.response as? HTTPURLResponse)?.statusCode ?? 0
                     w.cancel()
+                    guard live(g) else { return }
                     if code == 404 {
                         cmd["seconds"] = 60
-                        await relayFallback(relay: relay, dev: dev, cmd: cmd)
-                        running = false; return
+                        await relayFallback(relay: relay, dev: dev, cmd: cmd, g)
+                        if gen == g { running = false }
+                        return
                     }
                     if code > 0 { note = "连不上直播通道：HTTP \(code)"; running = false; return }
-                    guard running else { return }
-                    if attempt == 0 { note = "连接直播通道…（重试）"; try? await Task.sleep(nanoseconds: 2_000_000_000); continue }
-                    note = await Self.explain(error, base: s.cloudURL)
+                    if attempt == 0 {
+                        note = "连接直播通道…（重试）"
+                        try? await Task.sleep(nanoseconds: 2_000_000_000)
+                        guard live(g) else { return }
+                        continue
+                    }
+                    let why = await Self.explain(error, base: s.cloudURL)
+                    guard live(g) else { return }
+                    note = why
                     running = false; return
                 }
             }
+            guard live(g) else { ws?.cancel(); return }
             guard let first = hello else { running = false; return }
             if case .string(let t) = first, t.contains("\"h264\":true") { serverH264 = true }
             route = Self.viaServer
@@ -117,8 +133,11 @@ final class RemoteVideo: ObservableObject {
             cmd["codec"] = askedH264 ? "h264" : "jpeg"
             cmd["transport"] = "ws"; cmd["room"] = room
             do { try await relay.post(RemoteBox.inbox(dev), cmd) } catch {
-                note = "发起失败：\(error.localizedDescription)"; ws.cancel(); running = false; return
+                ws.cancel()
+                guard live(g) else { return }
+                note = "发起失败：\(error.localizedDescription)"; running = false; return
             }
+            guard live(g) else { ws.cancel(); return }
             note = "等对方开始推流…"
             // 对方出错（没相机权限、连不上直播通道）会回一条 ok:false 的回执；
             // 成功的回执里有 lan（对方在局域网里的地址）：同一个 Wi-Fi 就直接连过去，不绕服务器；
@@ -126,21 +145,22 @@ final class RemoteVideo: ObservableObject {
             Task { [weak self] in
                 for _ in 0..<2 {
                     let msgs = (try? await relay.wait(RemoteBox.receipt(dev, id), seconds: 20)) ?? []
-                    guard let self, self.running else { return }
+                    guard let self, self.live(g) else { return }
                     if let r = msgs.first {
                         if (r["ok"] as? Bool) == false {
                             self.note = (r["text"] as? String) ?? "对方没开始推流"
                             self.stop()
                         } else {
                             self.relayOK = (r["relay"] as? Bool) == true
-                            if let lan = r["lan"] as? [String], !lan.isEmpty { await self.tryDirect(lan) }
-                            if self.running, self.route != Self.direct, self.relayOK { _ = await self.tryRelay() }
+                            if let lan = r["lan"] as? [String], !lan.isEmpty { await self.tryDirect(lan, g) }
+                            if self.live(g), self.route != Self.direct, self.relayOK { _ = await self.tryRelay(g) }
                         }
                         return
                     }
                 }
             }
-            await receiveLoop(ws)
+            await receiveLoop(ws, g)
+            guard gen == g else { return }
             if running { note = frames > 0 ? "直播结束" : (note.isEmpty ? "对方没有推流" : note) }
             running = false
         }
@@ -177,20 +197,21 @@ final class RemoteVideo: ObservableObject {
     /// 收：第 1 字节是类型。1 = 画面（旧）[1][角度/90][JPEG]；3 = 画面带时间戳 [3][角度/90][时间 8 字节][JPEG]；
     /// 4 = H.264 [4][角度/90][时间 8 字节][标志][Annex-B]；2 = 声音 [2][格式][时间 8 字节][μ-law]（格式 1 = 16 kHz，2 = 8 kHz）。
     /// 每收到一帧画面马上回 ok（不等解码），服务端才接着发；声音不用回。
-    private func receiveLoop(_ first: URLSessionWebSocketTask) async {
+    private func receiveLoop(_ first: URLSessionWebSocketTask, _ g: Int) async {
         var ws = first
         var seenPub = false
-        while running {
+        while live(g) {
             let msg: URLSessionWebSocketTask.Message
             do { msg = try await ws.receive() } catch {
-                guard running else { return }
+                guard live(g) else { return }
                 // 换了连接（切到 Wi-Fi 直连了）：接着收新的
                 if let s = socket, s !== ws { ws = s; continue }
                 // 直连断了（离开了 Wi-Fi）：先换中转，不行再换回服务器；中转断了也换回服务器
-                if route == Self.direct, relayOK, let r = await tryRelay() { ws = r; continue }
-                if route == Self.direct || route == Self.viaRelay, let back = await backToServer() { ws = back; continue }
+                if route == Self.direct, relayOK, let r = await tryRelay(g) { ws = r; continue }
+                if route == Self.direct || route == Self.viaRelay, let back = await backToServer(g) { ws = back; continue }
                 return
             }
+            guard live(g) else { return }
             let arrived = LiveClock.nowMs()
             switch msg {
             case .data(let d):
@@ -240,11 +261,12 @@ final class RemoteVideo: ObservableObject {
                     let img: UIImage? = h264
                         ? await Task.detached { dec.decode(payload).map { UIImage(cgImage: $0) } }.value
                         : await Task.detached { UIImage(data: payload)?.preparingForDisplay() }.value
-                    guard let self else { return }
+                    guard let self, self.gen == g else { return }
                     self.decoding -= 1
                     guard self.running, let img else { return }
                     let shown = self.rotated(img, rot)
-                    if let at {
+                    // 声音中途关了：排着等播的不用等了，直接显示
+                    if let at, self.withAudio {
                         self.pending.append((at, shown))
                         if self.pending.count > 30 { self.pending.removeFirst(self.pending.count - 30) }
                     } else {
@@ -255,7 +277,7 @@ final class RemoteVideo: ObservableObject {
                 if t.contains("\"pub\":true") { seenPub = true; if frames == 0 { note = "对方开始推流了…" } }
                 else if t.contains("\"pub\":false"), seenPub {   // 推流端断开
                     // 中转上的推流断了：对方可能还连着家里电脑，换回去试试
-                    if route == Self.viaRelay, let back = await backToServer() { ws = back; continue }
+                    if route == Self.viaRelay, let back = await backToServer(g) { ws = back; continue }
                     return
                 }
             @unknown default:
@@ -265,7 +287,7 @@ final class RemoteVideo: ObservableObject {
     }
 
     /// 同一个 Wi-Fi：直接连对方手机（ws://局域网地址），连上了就把经服务器的那条关掉。
-    private func tryDirect(_ addrs: [String]) async {
+    private func tryDirect(_ addrs: [String], _ g: Int) async {
         for a in addrs {
             guard var c = URLComponents(string: "ws://\(a)/stream") else { continue }
             c.queryItems = [URLQueryItem(name: "room", value: room), URLQueryItem(name: "ack", value: "1"),
@@ -274,13 +296,15 @@ final class RemoteVideo: ObservableObject {
             let ws = URLSession.shared.webSocketTask(with: url)
             ws.maximumMessageSize = 2 << 20
             ws.resume()
-            guard running, case .string(let t)? = await firstMessage(ws, timeout: 2.5), t.contains("\"pub\":true") else {
-                ws.cancel(); continue
+            guard live(g), case .string(let t)? = await firstMessage(ws, timeout: 2.5), t.contains("\"pub\":true"), live(g) else {
+                ws.cancel()
+                guard live(g) else { return }
+                continue
             }
             let old = socket
             socket = ws
             route = Self.direct
-            decoder = LiveH264Decoder()   // 直连从关键帧重新开始
+            switched()   // 直连从关键帧重新开始
             old?.cancel(with: .goingAway, reason: nil)
             return
         }
@@ -288,7 +312,7 @@ final class RemoteVideo: ObservableObject {
 
     /// Hugging Face 中转：向家里电脑要一张看的通行证，连中转上同一个房间；对方在推（{"pub":true}）就换过去，
     /// 把经服务器的那条关掉（服务器那边没人看了，对方就不往电脑发了）。连不上返回 nil，接着用原来那条。
-    private func tryRelay() async -> URLSessionWebSocketTask? {
+    private func tryRelay(_ g: Int) async -> URLSessionWebSocketTask? {
         let s = Store.shared
         guard var c = URLComponents(string: s.cloudURL.trimmingCharacters(in: CharacterSet(charactersIn: "/")) + "/api/agent/v1/stream/relay") else { return nil }
         c.queryItems = [URLQueryItem(name: "role", value: "sub"), URLQueryItem(name: "room", value: room)]
@@ -299,30 +323,39 @@ final class RemoteVideo: ObservableObject {
               (r.1 as? HTTPURLResponse)?.statusCode == 200,
               let obj = (try? JSONSerialization.jsonObject(with: r.0)) as? [String: Any],
               let u = obj["url"] as? String,
-              let url = URL(string: u + "&ack=1&window=8"), running else { return nil }
+              let url = URL(string: u + "&ack=1&window=8"), live(g) else { return nil }
         let ws = URLSession.shared.webSocketTask(with: url)
         ws.maximumMessageSize = 2 << 20
         ws.resume()
-        guard case .string(let t)? = await firstMessage(ws, timeout: 8), t.contains("\"pub\":true"), running else {
+        guard case .string(let t)? = await firstMessage(ws, timeout: 8), t.contains("\"pub\":true"), live(g) else {
             ws.cancel(); return nil
         }
         let old = socket
         socket = ws
         route = Self.viaRelay
-        decoder = LiveH264Decoder()   // 从关键帧重新开始
+        switched()   // 从关键帧重新开始
         old?.cancel(with: .goingAway, reason: nil)
         return ws
     }
 
     /// 直连断了：用同一个房间重新连服务器（对方还连着服务器）。
-    private func backToServer() async -> URLSessionWebSocketTask? {
+    private func backToServer(_ g: Int) async -> URLSessionWebSocketTask? {
         let s = Store.shared
-        guard let ws = openSocket(base: s.cloudURL, token: s.cloudToken, room: room),
-              await firstMessage(ws, timeout: 8) != nil, running else { return nil }
+        guard let ws = openSocket(base: s.cloudURL, token: s.cloudToken, room: room) else { return nil }
+        guard await firstMessage(ws, timeout: 8) != nil, live(g) else { ws.cancel(); return nil }
         socket = ws
         route = Self.viaServer
-        decoder = LiveH264Decoder()
+        switched()
         return ws
+    }
+
+    /// 换了一条路（直连 / 中转 / 服务器）：解码从下一个关键帧重新开始；
+    /// 时间线也重新对表——新路的延迟和原来不一样，不重对的话新路慢了，声音一包包全被当成「过时了」丢掉，
+    /// 要好几秒才慢慢跟上（换路后一阵没声音、画面一顿一顿）
+    private func switched() {
+        decoder = LiveH264Decoder()
+        timeline = LiveTimeline(delay: timeline.delay)
+        audioSeen = false
     }
 
     /// 等第一条消息，超时返回 nil（超时会断开这条连接）。
@@ -364,16 +397,18 @@ final class RemoteVideo: ObservableObject {
     }
 
     /// 旧服务端：即时信箱一帧帧长轮询。
-    private func relayFallback(relay: RemoteRelay, dev: String, cmd: [String: Any]) async {
+    private func relayFallback(relay: RemoteRelay, dev: String, cmd: [String: Any], _ g: Int) async {
         do { try await relay.post(RemoteBox.inbox(dev), cmd) } catch {
+            guard live(g) else { return }
             note = RemoteRelay.missing(error) ? "云盘服务端还不支持实时画面" : "发起失败：\(error.localizedDescription)"
             return
         }
+        guard live(g) else { return }
         note = "服务端还没有直播通道，用旧方式（较慢，最多 60 秒）…"
         let end = Date().addingTimeInterval(72)
-        while running && Date() < end {
+        while live(g) && Date() < end {
             let msgs = (try? await relay.wait(RemoteBox.video(dev), seconds: 15)) ?? []
-            guard running else { break }
+            guard live(g) else { return }
             if let last = msgs.last, let b64 = last["jpg"] as? String,
                let data = Data(base64Encoded: b64), let img = UIImage(data: data) {
                 frame = rotated(img, (last["rot"] as? Int) ?? 0)
@@ -382,7 +417,7 @@ final class RemoteVideo: ObservableObject {
                 if Date().timeIntervalSince(window.t) >= 1 { fps = window.n; window = (Date(), 0) }
             }
         }
-        if running { note = "直播结束" }
+        if live(g) { note = "直播结束" }
     }
 
     /// 直播中调参数（lens / width / quality / fps / exposure / zoom / torch），对方回的话放进 tip。
@@ -408,7 +443,43 @@ final class RemoteVideo: ObservableObject {
         }
     }
 
+    /// 直播中开关声音（只换本机播不播，不重新连）。开播时没向对方要声音的做不到，返回 false。
+    @discardableResult
+    func setSound(_ on: Bool) -> Bool {
+        guard running, audioRequested else { return false }
+        if on != withAudio { if on { enableAudio() } else { disableAudio() } }
+        return true
+    }
+
+    /// 开始播声音：声音和画面按同一条时间线播（见 RemoteAV.swift）
+    private func enableAudio() {
+        withAudio = true
+        timeline = LiveTimeline(delay: 200); audioSeen = false; pending = []
+        audio = try? LiveAudio()
+        audio?.volume = muted ? 0 : 1
+        display?.cancel()
+        let g = gen
+        display = Task { [weak self] in
+            // 关声音时会取消这个循环：被取消后 sleep 马上返回，不看 isCancelled 就会空转卡住主线程
+            while !Task.isCancelled, let self, self.live(g) {
+                self.showDue()
+                try? await Task.sleep(nanoseconds: 15_000_000)
+            }
+        }
+    }
+
+    /// 不播声音了：画面改成一到就显示（延迟最低）
+    private func disableAudio() {
+        withAudio = false
+        display?.cancel(); display = nil
+        audio?.stop(); audio = nil
+        if let last = pending.last { show(last.img) }
+        pending = []
+        bufferMs = 0
+    }
+
     func stop() {
+        gen += 1
         running = false
         display?.cancel(); display = nil
         decodeTail = nil
