@@ -295,7 +295,8 @@ struct DeviceDetailView: View {
                 }
                 if d.kind.hasGimbal {
                     Button { gimbal = true } label: {
-                        feature("云台", "大疆 OM：转动、回中", "move.3d", Color(uiColor: .systemPurple))
+                        feature("云台", d.kind == .camera ? "上下左右转（门铃能转，看着画面时才转）" : "大疆 OM：转动、回中",
+                                "move.3d", Color(uiColor: .systemPurple))
                     }
                     .foregroundStyle(Theme.text)
                 }
@@ -349,6 +350,7 @@ struct GimbalView: View {
     let device: Device
     @ObservedObject private var control = RemoteControl.shared
     @Environment(\.dismiss) private var dismiss
+    private var isCamera: Bool { device.kind == .camera }
 
     var body: some View {
         NavigationStack {
@@ -360,8 +362,9 @@ struct GimbalView: View {
                     pad("chevron.down", "低头 15°", ["action": "turn", "pitch": -15]).offset(y: 88)
                     pad("chevron.left", "左转 30°", ["action": "turn", "yaw": -30]).offset(x: -88)
                     pad("chevron.right", "右转 30°", ["action": "turn", "yaw": 30]).offset(x: 88)
-                    Button { send(["action": "center"]) } label: {
-                        Text("回中").font(.headline).foregroundStyle(.white)
+                    // 门铃没有回中（只有会整圈乱转的自检），中间换成「状态」
+                    Button { send(isCamera ? ["action": "status"] : ["action": "center"]) } label: {
+                        Text(isCamera ? "状态" : "回中").font(.headline).foregroundStyle(.white)
                             .frame(width: 84, height: 84)
                             .background(Theme.accent, in: Circle())
                     }
@@ -369,15 +372,20 @@ struct GimbalView: View {
                 }
                 .frame(width: 260, height: 260)
 
-                HStack(spacing: 12) {
-                    Button { send(["action": "connect"], wait: 30) } label: { Label("连接", systemImage: "link").frame(maxWidth: .infinity) }
-                    Button { send(["action": "status"]) } label: { Label("状态", systemImage: "info.circle").frame(maxWidth: .infinity) }
-                    Button(role: .destructive) { send(["action": "stop"]) } label: { Label("停", systemImage: "stop.fill").frame(maxWidth: .infinity) }
+                if isCamera {
+                    Text("门铃要醒着才能转：先在上面看着实时画面。左右一下约 30°，上下一下约 15°，转到头就不动了。")
+                        .font(.footnote).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
+                } else {
+                    HStack(spacing: 12) {
+                        Button { send(["action": "connect"], wait: 30) } label: { Label("连接", systemImage: "link").frame(maxWidth: .infinity) }
+                        Button { send(["action": "status"]) } label: { Label("状态", systemImage: "info.circle").frame(maxWidth: .infinity) }
+                        Button(role: .destructive) { send(["action": "stop"]) } label: { Label("停", systemImage: "stop.fill").frame(maxWidth: .infinity) }
+                    }
+                    .buttonStyle(.bordered).controlSize(.large)
                 }
-                .buttonStyle(.bordered).controlSize(.large)
 
                 if control.isPending("gimbal", on: device.name) {
-                    HStack(spacing: 8) { ProgressView(); Text("在转，闭环转动要几秒").foregroundStyle(Theme.muted) }
+                    HStack(spacing: 8) { ProgressView(); Text(isCamera ? "在转，要两三秒" : "在转，闭环转动要几秒").foregroundStyle(Theme.muted) }
                         .font(.footnote)
                 }
                 Spacer()
@@ -404,7 +412,7 @@ struct GimbalView: View {
 
     private func send(_ args: [String: Any], wait: TimeInterval = 40) {
         Haptics.tap()
-        Task { await control.send("gimbal", to: device.name, wait: wait, extra: args) }
+        Task { await control.send("gimbal", to: device.name, wait: isCamera ? 20 : wait, extra: args) }
     }
 }
 
