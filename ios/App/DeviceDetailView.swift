@@ -44,10 +44,10 @@ struct DeviceDetailView: View {
                 Text("控制")
             } footer: {
                 if d.kind == .camera {
-                    Text("监控通过家里电脑上的桥接程序控制。夜视红外没人看 60 秒会自动关，省电。翻转、镜像是切换，点一下变一次。对时 = 把家里电脑的时间写进监控（桥接每 6 小时也会自动对一次）。")
+                    Text(cam.note ?? "监控通过家里电脑上的桥接程序控制。夜视红外没人看 60 秒会自动关，省电。翻转、镜像是切换，点一下变一次。对时 = 把家里电脑的时间写进监控（桥接每 6 小时也会自动对一次）。")
                 }
             }
-            if d.kind == .camera { cameraImage(d) }
+            if d.kind == .camera && cam.has("brightness") { cameraImage(d) }
             features(d)
             Section {
                 if recent.isEmpty {
@@ -137,7 +137,7 @@ struct DeviceDetailView: View {
 
     private func controls(_ d: Device, _ st: DeviceStatus?) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 16) {
-            ForEach(d.kind.actions, id: \.self) { a in tile(a, d, st) }
+            ForEach(d.kind.actions.filter { d.kind != .camera || cam.has($0) }, id: \.self) { a in tile(a, d, st) }
         }
     }
 
@@ -174,9 +174,15 @@ struct DeviceDetailView: View {
                 await camSet(n, ["led": !on], key: "led") { cam.led = !on }
             }
         case "flip":
+            let on = cam.flip == true
             button(ControlTile(title: "上下翻转", symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down",
-                               busy: setting("flip"))) {
-                await camSet(n, ["flip": true], key: "flip")
+                               on: on, busy: setting("flip"))) {
+                await camSet(n, ["flip": true], key: "flip") { if cam.flip != nil { cam.flip = !on } }
+            }
+        case "quality":
+            let on = cam.hd == true
+            button(ControlTile(title: on ? "高清" : "标清", symbol: "tv", on: on, busy: setting("hd"))) {
+                await camSet(n, ["hd": !on], key: "hd") { cam.hd = !on }
             }
         case "mirror":
             button(ControlTile(title: "左右镜像", symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
@@ -221,6 +227,10 @@ struct DeviceDetailView: View {
         if let v = st["brightness"] as? Int { cam.brightness = Double(v) }
         if let v = st["contrast"] as? Int { cam.contrast = Double(v) }
         if let v = st["night"] as? Bool { devices.setTorch(v, for: n) }
+        if let v = st["flip"] as? Bool { cam.flip = v }
+        if let v = st["hd"] as? Bool { cam.hd = v }
+        if let v = st["features"] as? [String] { cam.features = v }
+        if let v = st["note"] as? String { cam.note = v }
         cam.loaded = true
     }
 
@@ -344,10 +354,17 @@ struct DeviceDetailView: View {
 /// 监控的几项设置（存在设备页上，打开时从桥接读）
 struct CamSettings {
     var led: Bool?
+    var flip: Bool?                 // 门铃的翻转是开 / 关，能显示状态；监控的翻转只是切一下，读不到
+    var hd: Bool?
     var brightness: Double = 50
     var contrast: Double = 50
     var loaded = false
     var busy: Set<String> = []
+    /// 桥接说这台设备有哪些按钮（门铃会说，监控不说 = 全有，除了只有门铃才有的「高清」）
+    var features: [String]?
+    var note: String?
+
+    func has(_ a: String) -> Bool { features?.contains(a) ?? (a != "quality") }
 }
 
 // MARK: 画面下面的云台方向键（门铃）
