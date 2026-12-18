@@ -58,8 +58,7 @@ enum DeviceKind: String, Codable, CaseIterable, Identifiable {
     var hasVideo: Bool { self != .computer }
     var hasPlayback: Bool { self == .android || self == .camera }
     var hasMotion: Bool { self == .android }
-    /// iPhone 夹在大疆 OM 上；监控类里门铃（前门）能上下左右转，普通监控按了会回「没有云台」
-    var hasGimbal: Bool { self == .iphone || self == .camera }
+    var hasGimbal: Bool { self == .iphone }
 
     /// 按名字猜类型：法莉娅是 A～D
     static func guess(_ name: String) -> DeviceKind {

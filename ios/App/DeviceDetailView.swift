@@ -1,6 +1,6 @@
 import SwiftUI
 
-// 一台设备：上面是实时画面（打开就播，点全屏转横屏），下面一行状态（在线、电量、上次回应），
+// 一台设备：上面是实时画面（打开就播，点全屏转横屏），能转的门铃画面正下方是云台方向键，下面一行状态（在线、电量、上次回应），
 // 再下面是控制按钮（照控制中心），然后是录像回放、移动侦测、云台这些功能，最后是这台最近的记录。
 struct DeviceDetailView: View {
     let name: String
@@ -32,6 +32,9 @@ struct DeviceDetailView: View {
                 Section { InlinePlayer(device: d, video: LiveHub.shared.video(d.name), fixPair: { editing = true }) { live = true } }
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.black)
+            }
+            if d.kind == .camera && GimbalPad.supported(d.name) == true {
+                Section { GimbalPad(device: d) }
             }
             Section { stats(d, st) }
             Section {
@@ -94,7 +97,11 @@ struct DeviceDetailView: View {
         } message: {
             Text("只是从这个 App 里删掉，那台设备上什么都不会变。")
         }
-        .task(id: d.name) { if d.kind == .camera && !Demo.on { await loadCam(d.name) } }
+        .task(id: d.name) {
+            guard d.kind == .camera && !Demo.on else { return }
+            await loadCam(d.name)
+            await GimbalPad.probe(d.name)
+        }
         .onAppear {
             if Demo.screen == "live" && !Demo.livePresented { Demo.livePresented = true; live = true }
             if d.kind.hasVideo && holding == nil { holding = d; LiveHub.shared.acquire(d, .full) }
@@ -295,8 +302,7 @@ struct DeviceDetailView: View {
                 }
                 if d.kind.hasGimbal {
                     Button { gimbal = true } label: {
-                        feature("云台", d.kind == .camera ? "上下左右转（门铃能转，看着画面时才转）" : "大疆 OM：转动、回中",
-                                "move.3d", Color(uiColor: .systemPurple))
+                        feature("云台", "大疆 OM：转动、回中", "move.3d", Color(uiColor: .systemPurple))
                     }
                     .foregroundStyle(Theme.text)
                 }
@@ -344,13 +350,95 @@ struct CamSettings {
     var busy: Set<String> = []
 }
 
+// MARK: 画面下面的云台方向键（门铃）
+
+/// 点一下转一格：左右约 30°，上下约 15°，转完要两三秒；门铃要在推画面才转得动（设备页开着就在推）。
+/// 只给能转的显示：打开设备页时问一次桥接「云台状态」，门铃回 ok，普通监控回「不支持」，结果记在手机上。
+struct GimbalPad: View {
+    let device: Device
+    @ObservedObject private var control = RemoteControl.shared
+    private let key = 52.0
+
+    private static func storeKey(_ name: String) -> String { "gimbal.supported." + name }
+
+    /// nil = 还没问过
+    static func supported(_ name: String) -> Bool? {
+        UserDefaults.standard.object(forKey: storeKey(name)) as? Bool
+    }
+
+    /// 没问过才问（问一次要一两秒，结果记住，以后打开设备页直接显示）
+    @MainActor static func probe(_ name: String) async {
+        guard supported(name) == nil else { return }
+        let rc = RemoteControl.shared
+        guard await rc.send("gimbal", to: name, wait: 20, extra: ["action": "status"]),
+              let r = rc.reply("gimbal", from: name) else { return }
+        let ok = (r["ok"] as? Bool) ?? false
+        let text = (r["text"] as? String) ?? ""
+        if ok || text.contains("不支持") {
+            UserDefaults.standard.set(ok, forKey: storeKey(name))
+            DeviceStore.shared.objectWillChange.send()
+        }
+    }
+
+    private var busy: Bool { control.isPending("gimbal", on: device.name) }
+    private var hint: String {
+        if busy { return "在转，要两三秒…" }
+        if let t = control.reply("gimbal", from: device.name)?["text"] as? String, !t.isEmpty { return t }
+        return "点一下转一格：左右约 30°，上下约 15°。转到头就不动了。"
+    }
+
+    var body: some View {
+        HStack(spacing: 18) {
+            Grid(horizontalSpacing: 6, verticalSpacing: 6) {
+                GridRow { gap; pad("chevron.up", "抬头", ["pitch": 15]); gap }
+                GridRow {
+                    pad("chevron.left", "左转", ["yaw": -30])
+                    ZStack {
+                        Circle().fill(Theme.fill)
+                        if busy { ProgressView() } else { Image(systemName: "move.3d").foregroundStyle(Theme.faint) }
+                    }
+                    .frame(width: key, height: key)
+                    pad("chevron.right", "右转", ["yaw": 30])
+                }
+                GridRow { gap; pad("chevron.down", "低头", ["pitch": -15]); gap }
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                Text("云台").font(.headline)
+                Text(hint).font(.footnote).foregroundStyle(Theme.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 6)
+    }
+
+    private var gap: some View { Color.clear.frame(width: key, height: key) }
+
+    private func pad(_ symbol: String, _ label: String, _ args: [String: Any]) -> some View {
+        Button {
+            Haptics.tap()
+            var a = args
+            a["action"] = "turn"
+            Task { await control.send("gimbal", to: device.name, wait: 20, extra: a) }
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 20, weight: .bold))
+                .foregroundStyle(Theme.accent)
+                .frame(width: key, height: key)
+                .background(Theme.raised, in: Circle())
+                .contentShape(Circle())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(label)
+    }
+}
+
 // MARK: 云台（夹着 iPhone 的大疆 OM）
 
 struct GimbalView: View {
     let device: Device
     @ObservedObject private var control = RemoteControl.shared
     @Environment(\.dismiss) private var dismiss
-    private var isCamera: Bool { device.kind == .camera }
 
     var body: some View {
         NavigationStack {
@@ -362,9 +450,8 @@ struct GimbalView: View {
                     pad("chevron.down", "低头 15°", ["action": "turn", "pitch": -15]).offset(y: 88)
                     pad("chevron.left", "左转 30°", ["action": "turn", "yaw": -30]).offset(x: -88)
                     pad("chevron.right", "右转 30°", ["action": "turn", "yaw": 30]).offset(x: 88)
-                    // 门铃没有回中（只有会整圈乱转的自检），中间换成「状态」
-                    Button { send(isCamera ? ["action": "status"] : ["action": "center"]) } label: {
-                        Text(isCamera ? "状态" : "回中").font(.headline).foregroundStyle(.white)
+                    Button { send(["action": "center"]) } label: {
+                        Text("回中").font(.headline).foregroundStyle(.white)
                             .frame(width: 84, height: 84)
                             .background(Theme.accent, in: Circle())
                     }
@@ -372,20 +459,15 @@ struct GimbalView: View {
                 }
                 .frame(width: 260, height: 260)
 
-                if isCamera {
-                    Text("门铃要醒着才能转：先在上面看着实时画面。左右一下约 30°，上下一下约 15°，转到头就不动了。")
-                        .font(.footnote).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
-                } else {
-                    HStack(spacing: 12) {
-                        Button { send(["action": "connect"], wait: 30) } label: { Label("连接", systemImage: "link").frame(maxWidth: .infinity) }
-                        Button { send(["action": "status"]) } label: { Label("状态", systemImage: "info.circle").frame(maxWidth: .infinity) }
-                        Button(role: .destructive) { send(["action": "stop"]) } label: { Label("停", systemImage: "stop.fill").frame(maxWidth: .infinity) }
-                    }
-                    .buttonStyle(.bordered).controlSize(.large)
+                HStack(spacing: 12) {
+                    Button { send(["action": "connect"], wait: 30) } label: { Label("连接", systemImage: "link").frame(maxWidth: .infinity) }
+                    Button { send(["action": "status"]) } label: { Label("状态", systemImage: "info.circle").frame(maxWidth: .infinity) }
+                    Button(role: .destructive) { send(["action": "stop"]) } label: { Label("停", systemImage: "stop.fill").frame(maxWidth: .infinity) }
                 }
+                .buttonStyle(.bordered).controlSize(.large)
 
                 if control.isPending("gimbal", on: device.name) {
-                    HStack(spacing: 8) { ProgressView(); Text(isCamera ? "在转，要两三秒" : "在转，闭环转动要几秒").foregroundStyle(Theme.muted) }
+                    HStack(spacing: 8) { ProgressView(); Text("在转，闭环转动要几秒").foregroundStyle(Theme.muted) }
                         .font(.footnote)
                 }
                 Spacer()
@@ -412,7 +494,7 @@ struct GimbalView: View {
 
     private func send(_ args: [String: Any], wait: TimeInterval = 40) {
         Haptics.tap()
-        Task { await control.send("gimbal", to: device.name, wait: isCamera ? 20 : wait, extra: args) }
+        Task { await control.send("gimbal", to: device.name, wait: wait, extra: args) }
     }
 }
 
