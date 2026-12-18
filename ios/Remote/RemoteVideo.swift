@@ -9,6 +9,8 @@ import UIKit
 @MainActor
 final class RemoteVideo: ObservableObject {
     @Published private(set) var frame: UIImage?
+    /// 最后显示过的一帧（对方那头出问题时画面会先清掉，存快照用这个）
+    private(set) var lastFrame: UIImage?
     @Published private(set) var running = false
     @Published private(set) var note = ""
     @Published private(set) var frames = 0
@@ -52,6 +54,13 @@ final class RemoteVideo: ObservableObject {
     private var gen = 0
     /// 开播时向对方要了声音（监控一直要，播不播在本机决定，开关声音不用重新连）
     private(set) var audioRequested = false
+    // 对方那头出问题时不马上结束（见 watchdog）：
+    private var liveCmd: [String: Any] = [:]   // 发出去的直播指令（重新叫对方推流时照发，换个 id）
+    private var pubGone = false                // 推流端断开了（{"pub":false}），还没回来
+    private var lastVideoAt = Date()           // 最后收到一帧画面的时间（收到就算，不等解码）
+    private var lastDataAt = Date()            // 最后收到任何东西（画面、声音、文字）的时间
+    private var endWhy = ""                    // 为什么结束（显示给人看）
+    private var guardTask: Task<Void, Never>?
 
     private func live(_ g: Int) -> Bool { running && gen == g }
 
@@ -73,6 +82,7 @@ final class RemoteVideo: ObservableObject {
         withAudio = false; pending = []; timeline = LiveTimeline(delay: 200); tip = ""
         decodeTail = nil; decoding = 0; needKey = false; audioSeen = false
         codec = ""; kbps = 0; bufferMs = 0; serverH264 = false; askedH264 = false; route = ""; relayOK = false
+        liveCmd = [:]; pubGone = false; lastVideoAt = Date(); lastDataAt = Date(); endWhy = ""; lastFrame = nil
         decoder = LiveH264Decoder(); bytes = (Date(), 0)
         audioRequested = wantAudio
         self.target = dev
@@ -138,7 +148,9 @@ final class RemoteVideo: ObservableObject {
                 note = "发起失败：\(error.localizedDescription)"; running = false; return
             }
             guard live(g) else { ws.cancel(); return }
+            liveCmd = cmd
             note = "等对方开始推流…"
+            watchdog(g)
             // 对方出错（没相机权限、连不上直播通道）会回一条 ok:false 的回执；
             // 成功的回执里有 lan（对方在局域网里的地址）：同一个 Wi-Fi 就直接连过去，不绕服务器；
             // 有 relay = true（对方也在往 Hugging Face 中转推）：连不上 Wi-Fi 就去中转看，画面不经过家里电脑
@@ -161,8 +173,11 @@ final class RemoteVideo: ObservableObject {
             }
             await receiveLoop(ws, g)
             guard gen == g else { return }
-            if running { note = frames > 0 ? "直播结束" : (note.isEmpty ? "对方没有推流" : note) }
+            if running {
+                note = !endWhy.isEmpty ? endWhy : (frames > 0 ? "直播结束" : (note.isEmpty ? "对方没有推流" : note))
+            }
             running = false
+            guardTask?.cancel(); guardTask = nil
         }
     }
 
@@ -209,10 +224,14 @@ final class RemoteVideo: ObservableObject {
                 // 直连断了（离开了 Wi-Fi）：先换中转，不行再换回服务器；中转断了也换回服务器
                 if route == Self.direct, relayOK, let r = await tryRelay(g) { ws = r; continue }
                 if route == Self.direct || route == Self.viaRelay, let back = await backToServer(g) { ws = back; continue }
+                // 这台手机和服务器之间的连接断了（不是对方不推了：对方不推时服务端会先说 {"pub":false}，连接还在）
+                guard live(g) else { return }
+                endWhy = "这台手机的连接断了（\(error.localizedDescription)），不是对方那头的问题"
                 return
             }
             guard live(g) else { return }
             let arrived = LiveClock.nowMs()
+            lastDataAt = Date()
             switch msg {
             case .data(let d):
                 guard d.count > 2 else { continue }
@@ -230,6 +249,7 @@ final class RemoteVideo: ObservableObject {
                 }
                 guard kind == 1 || kind == 3 || kind == 4 else { continue }
                 ws.send(.string("ok")) { _ in }
+                lastVideoAt = Date()
                 let head = kind == 4 ? 11 : (kind == 3 ? 10 : 2)
                 guard d.count > head else { continue }
                 var at: Double?
@@ -274,15 +294,90 @@ final class RemoteVideo: ObservableObject {
                     }
                 }
             case .string(let t):
-                if t.contains("\"pub\":true") { seenPub = true; if frames == 0 { note = "对方开始推流了…" } }
+                if t.contains("\"pub\":true") {
+                    seenPub = true
+                    if pubGone {   // 推流端回来了：从它的关键帧重新开始，时间线重新对表
+                        pubGone = false
+                        switched()
+                        if frame == nil { note = "对方那头回来了，等画面…" }
+                    } else if frames == 0 { note = "对方开始推流了…" }
+                }
                 else if t.contains("\"pub\":false"), seenPub {   // 推流端断开
                     // 中转上的推流断了：对方可能还连着家里电脑，换回去试试
                     if route == Self.viaRelay, let back = await backToServer(g) { ws = back; continue }
-                    return
+                    // 不马上结束：连接留着，等对方回来，不回来就重新叫它推流（见 watchdog）
+                    pubGone = true
+                    continue
                 }
             @unknown default:
                 continue
             }
+        }
+    }
+
+    /// 对方那头出了问题不马上结束，以前一断就是「直播结束」，对方那边没人看了也就停了，一点小毛病就整路断掉：
+    /// - 推流端断开（{"pub":false}）：先等 8 秒看它自己回不回来，不回来就重新发一次直播指令（同一个房间）；
+    /// - 推流端还连着，但 10 秒没来一帧画面（比如对方和摄像头之间断了）：马上重新发一次直播指令。
+    /// 重发后 20 秒还没画面才结束，结束时说清楚是对方那头的问题还是这台手机收不到东西。
+    /// 画面一来就算好了，下次出问题再重来一遍（对方隔一阵断一次也能接着看）。
+    private func watchdog(_ g: Int) {
+        guardTask?.cancel()
+        guardTask = Task { [weak self] in
+            var troubleAt: Date?
+            var resentAt: Date?
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 1_000_000_000)
+                guard !Task.isCancelled, let self, self.live(g) else { return }
+                let now = Date()
+                let stalled = self.frames > 0 && now.timeIntervalSince(self.lastVideoAt) > 10
+                guard self.pubGone || stalled else { troubleAt = nil; resentAt = nil; continue }
+                let since = troubleAt ?? now
+                if troubleAt == nil {
+                    troubleAt = now
+                    // 清掉定住的画面，让人看到现在在干什么（快照用 lastFrame）
+                    self.frame = nil
+                    self.note = self.pubGone ? "对方那头断开了，等它回来…" : "对方那头没画面了，重新叫它推流…"
+                }
+                if resentAt == nil {
+                    guard stalled || now.timeIntervalSince(since) >= 8 else { continue }
+                    resentAt = now
+                    self.resend(g)
+                } else if let r = resentAt, now.timeIntervalSince(r) >= 20 {
+                    // 声音、文字一直在来：连接是好的，是对方那头不出画面
+                    let linkAlive = now.timeIntervalSince(self.lastDataAt) < 5
+                    self.note = self.pubGone
+                        ? "对方那头断开了，重新叫它推流也没回来（是对方那头的问题，不是这台手机的网络）"
+                        : (linkAlive ? "对方那头一直没画面，重新叫它推流也没恢复（是对方那头的问题，连接是好的）"
+                                     : "画面和声音都停了，重新叫对方推流也没恢复（可能是这台手机的网络，也可能是对方那头）")
+                    self.stop()
+                    return
+                }
+            }
+        }
+    }
+
+    /// 重新叫对方推流：照发一次直播指令（同一个房间，换个 id）。对方回 ok:false 就结束，说它回的话。
+    private func resend(_ g: Int) {
+        guard !liveCmd.isEmpty, !target.isEmpty else { return }
+        let s = Store.shared
+        let relay = RemoteRelay(base: s.cloudURL, token: s.cloudToken)
+        let dev = target
+        let id = idString()
+        var cmd = liveCmd
+        cmd["id"] = id
+        let send = cmd
+        note = pubGone ? "对方那头断开了，重新叫它推流…" : "对方那头没画面了，重新叫它推流…"
+        switched()   // 对方重新开始推，从它的关键帧开始解
+        Task { [weak self] in
+            do { try await relay.post(RemoteBox.inbox(dev), send) } catch {
+                guard let self, self.live(g) else { return }
+                self.note = "重新叫对方推流没发出去：\(error.localizedDescription)"
+                return   // 等 watchdog 到时间结束
+            }
+            let r = (try? await relay.wait(RemoteBox.receipt(dev, id), seconds: 20))?.first
+            guard let self, self.live(g), let r, (r["ok"] as? Bool) == false else { return }
+            self.note = "重新叫对方推流，对方回：" + ((r["text"] as? String) ?? "没开始推流")
+            self.stop()
         }
     }
 
@@ -390,6 +485,7 @@ final class RemoteVideo: ObservableObject {
 
     private func show(_ img: UIImage) {
         frame = img
+        lastFrame = img
         frames += 1
         note = ""
         window.n += 1
@@ -482,6 +578,7 @@ final class RemoteVideo: ObservableObject {
         gen += 1
         running = false
         display?.cancel(); display = nil
+        guardTask?.cancel(); guardTask = nil
         decodeTail = nil
         audio?.stop(); audio = nil
         pending = []

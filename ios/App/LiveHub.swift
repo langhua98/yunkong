@@ -133,7 +133,7 @@ final class LiveHub: ObservableObject {
     private func stop(_ name: String, keep: Bool = false) {
         guard let v = players[name] else { return }
         if v.frames > 0 {
-            if let img = v.frame { DeviceStore.shared.setSnapshot(img, for: name) }
+            if let img = v.frame ?? v.lastFrame { DeviceStore.shared.setSnapshot(img, for: name) }
             DeviceStore.shared.markSeen(name)
         }
         v.stop()
