@@ -64,6 +64,7 @@ struct DeviceDetailView: View {
                 }
             }
             if d.kind == .camera && cam.has("brightness") { cameraImage(d) }
+            if d.kind == .camera && cam.features?.contains("settings") == true { bellSettings(d) }
             features(d)
             Section {
                 if recent.isEmpty {
@@ -283,6 +284,15 @@ struct DeviceDetailView: View {
             CamSettings.rememberBell(n, cam.isBell)   // 全屏画面里的补光灯按钮也要知道
         }
         if let v = st["note"] as? String { cam.note = v }
+        // 门铃设置（features 里有 settings 才有；没改过的项可能缺，缺了就不预选）
+        cam.humanDetect = st["human_detect"] as? Bool
+        cam.motion = st["motion"] as? Bool
+        cam.motionSens = (st["motion_sens"] as? NSNumber)?.doubleValue
+        cam.ringVolume = (st["ring_volume"] as? NSNumber)?.doubleValue
+        cam.colorNight = st["color_night"] as? Bool
+        cam.track = st["track"] as? Bool
+        cam.guardBack = st["guard"] as? Bool
+        if let z = st["zones"] as? [[String: Any]] { cam.zones = z.compactMap(Zone.init(json:)) } else { cam.zones = nil }
         cam.loaded = true
     }
 
@@ -292,6 +302,78 @@ struct DeviceDetailView: View {
         if await control.send("cam_set", to: n, wait: 30, extra: args),
            (control.reply("cam_set", from: n)?["ok"] as? Bool) ?? false {
             done()
+        }
+    }
+
+    // MARK: 门铃设置（人体侦测、移动侦测、灵敏度、侦测区域、门铃音量、彩色夜视、人形追踪、追完回原位）
+
+    @ViewBuilder private func bellSettings(_ d: Device) -> some View {
+        let n = d.name
+        Section {
+            onOff("人体侦测", "figure.stand", cam.humanDetect, key: "human_detect", n) { cam.humanDetect = $0 }
+            onOff("移动侦测", "figure.walk.motion", cam.motion, key: "motion", n) { cam.motion = $0 }
+            bellSlider("侦测灵敏度", "dial.medium.fill", cam.motionSens, key: "motion_sens", n) { cam.motionSens = $0 }
+            NavigationLink {
+                ZoneEditor(device: d, zones: cam.zones ?? []) { z in
+                    await bellSet(n, ["zones": z.map(\.json)], key: "zones") { cam.zones = z }
+                }
+            } label: {
+                HStack {
+                    Label("侦测区域", systemImage: "square.dashed")
+                    Spacer()
+                    if setting("zones") { ProgressView().controlSize(.small) }
+                    Text(cam.zones.map { $0.isEmpty ? "整个画面" : "\($0.count) 个框" } ?? "未知")
+                        .foregroundStyle(Theme.muted)
+                }
+            }
+            bellSlider("门铃音量", "speaker.wave.2.fill", cam.ringVolume, key: "ring_volume", n) { cam.ringVolume = $0 }
+            onOff("彩色夜视", "moon.haze.fill", cam.colorNight, key: "color_night", n) { cam.colorNight = $0 }
+            onOff("人形追踪", "person.crop.rectangle", cam.track, key: "track", n) { cam.track = $0 }
+            onOff("追完回原位", "arrow.uturn.backward", cam.guardBack, key: "guard", n) { cam.guardBack = $0 }
+        } header: {
+            Text("门铃设置")
+        } footer: {
+            Text(cam.settingsNote ?? "人体侦测是总开关，关了不侦测有人来（按门铃不受影响）。追完回原位 = 追踪停下约 10 秒后云台转回原来的位置。门铃睡着时改的设置下次叫醒自动生效。")
+        }
+    }
+
+    /// 开 / 关两段：读不到现在的值时两边都不选
+    private func onOff(_ title: String, _ symbol: String, _ value: Bool?, key: String, _ n: String,
+                       apply: @escaping (Bool) -> Void) -> some View {
+        HStack {
+            Label(title, systemImage: symbol)
+            Spacer()
+            if setting(key) { ProgressView().controlSize(.small) }
+            Picker(title, selection: Binding<Bool?>(
+                get: { value },
+                set: { v in
+                    guard let v, v != value, !setting(key) else { return }
+                    Haptics.tap()
+                    Task { await bellSet(n, [key: v], key: key) { apply(v) } }
+                })) {
+                Text("开").tag(Bool?.some(true))
+                Text("关").tag(Bool?.some(false))
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 110)
+            .disabled(setting(key))
+        }
+    }
+
+    /// 0–100 的滑块，松手才发；读不到现在的值时显示「未知」
+    private func bellSlider(_ title: String, _ symbol: String, _ value: Double?, key: String, _ n: String,
+                            apply: @escaping (Double) -> Void) -> some View {
+        BellSlider(title: title, symbol: symbol, value: value, busy: setting(key)) { v in
+            await bellSet(n, [key: Int(v)], key: key) { apply(v) }
+        }
+    }
+
+    /// 发门铃设置：回 ok 才改本地的值；桥接回的话放在小节下面（门铃睡着时会说「存好了，下次…生效」）
+    private func bellSet(_ n: String, _ args: [String: Any], key: String, done: () -> Void) async {
+        await camSet(n, args, key: key, done: done)
+        if let t = control.reply("cam_set", from: n)?["text"] as? String, !t.isEmpty {
+            cam.settingsNote = t
         }
     }
 
@@ -415,6 +497,16 @@ struct CamSettings {
     /// 桥接说这台设备有哪些按钮（门铃会说，监控不说 = 全有，除了只有门铃才有的「高清」）
     var features: [String]?
     var note: String?
+    // 门铃设置（nil = 桥接没说，不预选）
+    var humanDetect: Bool?
+    var motion: Bool?
+    var motionSens: Double?
+    var ringVolume: Double?
+    var colorNight: Bool?
+    var track: Bool?
+    var guardBack: Bool?
+    var zones: [Zone]?
+    var settingsNote: String?
 
     func has(_ a: String) -> Bool { features?.contains(a) ?? (a != "quality") }
     /// 门铃：只有门铃有「高清/标清」（桥接给的 features 里有 quality）
@@ -433,6 +525,7 @@ struct GimbalPad: View {
     let device: Device
     @ObservedObject private var control = RemoteControl.shared
     private let key = 52.0
+    @State private var confirmCheck = false
 
     private static func storeKey(_ name: String) -> String { "gimbal.supported." + name }
 
@@ -457,7 +550,7 @@ struct GimbalPad: View {
 
     private var busy: Bool { control.isPending("gimbal", on: device.name) }
     private var hint: String {
-        if busy { return "在转，要两三秒…" }
+        if control.isPending("gimbal", on: device.name) { return "在转，要两三秒…（自检要久一点）" }
         if let t = control.reply("gimbal", from: device.name)?["text"] as? String, !t.isEmpty { return t }
         return "点一下转一格：左右约 30°，上下约 15°。转到头就不动了。"
     }
@@ -481,10 +574,21 @@ struct GimbalPad: View {
                 Text("云台").font(.headline)
                 Text(hint).font(.footnote).foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
+                Button { confirmCheck = true } label: { Label("自检", systemImage: "arrow.triangle.2.circlepath") }
+                    .buttonStyle(.bordered).controlSize(.small)
+                    .disabled(busy)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 6)
+        .confirmationDialog("云台自检", isPresented: $confirmCheck, titleVisibility: .visible) {
+            Button("开始自检") {
+                Haptics.tap()
+                Task { await control.send("gimbal", to: device.name, wait: 60, extra: ["action": "selfcheck"]) }
+            }
+        } message: {
+            Text("云台会整圈转一下再停，门铃要醒着（看着画面时）才能做。")
+        }
     }
 
     private var gap: some View { Color.clear.frame(width: key, height: key) }
@@ -670,5 +774,177 @@ struct InlinePlayer: View {
         }
         withAnimation { saved = true }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { withAnimation { saved = false } }
+    }
+}
+
+// MARK: 门铃设置用到的小件
+
+/// 侦测区域的一个框：画面的 0～1（发给桥接时换成 0～100 的百分比，左上角 0,0）
+struct Zone: Equatable, Identifiable {
+    var rect: CGRect
+    var id: String { "\(rect.minX),\(rect.minY),\(rect.maxX),\(rect.maxY)" }
+
+    init(rect: CGRect) { self.rect = rect }
+
+    init?(json o: [String: Any]) {
+        func v(_ k: String) -> Double? { (o[k] as? NSNumber)?.doubleValue }
+        guard let x1 = v("x1"), let y1 = v("y1"), let x2 = v("x2"), let y2 = v("y2") else { return nil }
+        rect = CGRect(x: min(x1, x2) / 100, y: min(y1, y2) / 100, width: abs(x2 - x1) / 100, height: abs(y2 - y1) / 100)
+    }
+
+    var json: [String: Int] {
+        func p(_ x: CGFloat) -> Int { Int((min(max(x, 0), 1) * 100).rounded()) }
+        return ["x1": p(rect.minX), "y1": p(rect.minY), "x2": p(rect.maxX), "y2": p(rect.maxY)]
+    }
+}
+
+/// 0–100 的滑块：拖的时候只改自己，松手才发
+struct BellSlider: View {
+    let title: String
+    let symbol: String
+    let value: Double?
+    let busy: Bool
+    let send: (Double) async -> Void
+    @State private var draft: Double?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Label(title, systemImage: symbol)
+                Spacer()
+                if busy { ProgressView().controlSize(.small) }
+                Text((draft ?? value).map { "\(Int($0))" } ?? "未知").monospacedDigit().foregroundStyle(Theme.muted)
+            }
+            Slider(value: Binding(get: { draft ?? value ?? 50 }, set: { draft = $0 }), in: 0...100, step: 5) { editing in
+                guard !editing, let v = draft else { return }
+                Haptics.tap()
+                Task {
+                    await send(v)
+                    draft = nil   // 回 ok 了外面的值已经改了；没 ok 就回到原来的值
+                }
+            }
+            .disabled(busy)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// 侦测区域：在当前画面上拖框（最多 3 个），点框角上的 × 删掉；一个框都没有 = 整个画面
+struct ZoneEditor: View {
+    let device: Device
+    @State var zones: [Zone]
+    let save: ([Zone]) async -> Void
+    @EnvironmentObject var devices: DeviceStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var drawing: CGRect?
+    @State private var saving = false
+    private static let maxZones = 3
+
+    init(device: Device, zones: [Zone], save: @escaping ([Zone]) async -> Void) {
+        self.device = device
+        _zones = State(initialValue: zones)
+        self.save = save
+    }
+
+    private var picture: UIImage? {
+        let v = LiveHub.shared.video(device.name)
+        return v.frame ?? v.lastFrame ?? devices.snapshots[device.name]
+    }
+
+    var body: some View {
+        List {
+            Section {
+                canvas
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.black)
+            } footer: {
+                Text(zones.isEmpty
+                     ? "现在是整个画面都侦测。在画面上拖一下画一个框，最多 \(Self.maxZones) 个。"
+                     : "只侦测框里的地方。再拖一下可以加框（最多 \(Self.maxZones) 个），点框角上的 × 删掉。")
+            }
+            Section {
+                Button(role: .destructive) { Haptics.tap(); zones = [] } label: {
+                    Label("清空（整个画面都侦测）", systemImage: "trash")
+                }
+                .disabled(zones.isEmpty)
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("侦测区域")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                if saving { ProgressView() } else {
+                    Button("保存") {
+                        Haptics.tap()
+                        saving = true
+                        Task { await save(zones); saving = false; dismiss() }
+                    }
+                }
+            }
+        }
+    }
+
+    private var canvas: some View {
+        GeometryReader { g in
+            let size = g.size
+            ZStack(alignment: .topLeading) {
+                Color.black
+                if let img = picture {
+                    Image(uiImage: img).resizable().scaledToFill().frame(width: size.width, height: size.height).clipped()
+                } else {
+                    Text("还没有画面截图：先在设备页看一会儿实时画面").font(.footnote)
+                        .foregroundStyle(.white.opacity(0.8)).frame(width: size.width, height: size.height)
+                }
+                ForEach(Array(zones.enumerated()), id: \.offset) { i, z in
+                    box(z.rect, size, index: i)
+                }
+                if let r = drawing { box(r, size, index: nil) }
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { v in
+                        guard zones.count < Self.maxZones else { return }
+                        drawing = Self.rect(v.startLocation, v.location, size)
+                    }
+                    .onEnded { v in
+                        defer { drawing = nil }
+                        guard zones.count < Self.maxZones else { return }
+                        let r = Self.rect(v.startLocation, v.location, size)
+                        guard r.width > 0.03, r.height > 0.03 else { return }
+                        Haptics.tap()
+                        zones.append(Zone(rect: r))
+                    }
+            )
+        }
+        .aspectRatio(16.0 / 9.0, contentMode: .fit)
+    }
+
+    private func box(_ r: CGRect, _ size: CGSize, index: Int?) -> some View {
+        let frame = CGRect(x: r.minX * size.width, y: r.minY * size.height,
+                           width: r.width * size.width, height: r.height * size.height)
+        return ZStack(alignment: .topTrailing) {
+            Rectangle().fill(Color.yellow.opacity(0.18))
+            Rectangle().stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: index == nil ? [6, 4] : []))
+            if let i = index {
+                Button { Haptics.tap(); zones.remove(at: i) } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title3)
+                        .symbolRenderingMode(.palette).foregroundStyle(.black, .yellow)
+                        .padding(2)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("删掉第 \(i + 1) 个框")
+            }
+        }
+        .frame(width: frame.width, height: frame.height)
+        .offset(x: frame.minX, y: frame.minY)
+    }
+
+    private static func rect(_ a: CGPoint, _ b: CGPoint, _ size: CGSize) -> CGRect {
+        func cx(_ x: CGFloat) -> CGFloat { min(max(x / size.width, 0), 1) }
+        func cy(_ y: CGFloat) -> CGFloat { min(max(y / size.height, 0), 1) }
+        let x1 = cx(a.x), x2 = cx(b.x), y1 = cy(a.y), y2 = cy(b.y)
+        return CGRect(x: min(x1, x2), y: min(y1, y2), width: abs(x2 - x1), height: abs(y2 - y1))
     }
 }
