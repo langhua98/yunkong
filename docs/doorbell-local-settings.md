@@ -22,7 +22,7 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
 
 | 动作 | App 发的参数 | 作用 / 桥接回的 |
 |---|---|---|
-| `cam_get` | 无 | `state`：`features`（字符串数组，前门 = `["torch","flip","quality","info","settings"]`）、`note`（说明文字）、`hd`（bool，true=1920×1080）、`night`（bool，补光灯开着没有，门铃醒着时才有）、`flip`（bool）、`battery`（0–100）、`charging`（bool）；有 `settings` 时还有 `motion`（bool）、`motion_sens`（0–100）、`ring_volume`（0–100）、`color_night`（bool）、`track`（bool）——没改过的项可能缺，缺了就显示「未知」或不显示状态 |
+| `cam_get` | 无 | `state`：`features`（字符串数组，前门 = `["torch","flip","quality","info","settings"]`）、`note`（说明文字）、`hd`（bool，true=1920×1080）、`night`（bool，补光灯开着没有，门铃醒着时才有）、`flip`（bool）、`battery`（0–100）、`charging`（bool）；有 `settings` 时还有 `motion`（bool）、`motion_sens`（0–100）、`ring_volume`（0–100）、`color_night`（bool）、`track`（bool）、`human_detect`（bool）、`guard`（bool）、`zones`（框数组，百分比）——没改过的项可能缺，缺了就显示「未知」或不显示状态 |
 | `torch` | `on: Bool` | 补光灯开/关（门铃的 `ir_led`，开了夜里画面变彩色） |
 | `cam_set` | `{"hd": Bool}` | 切 1920×1080 / 1280×720 |
 | `cam_set` | `{"flip": true}` | **切换**一次上下翻转（转 180°，倒着装用）；切完的状态看下一次 `cam_get` 的 `flip` |
@@ -31,6 +31,10 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
 | `cam_set` | `{"ring_volume": 0–100}` | 门铃音量（现值 100） |
 | `cam_set` | `{"color_night": Bool}` | 彩色夜视开/关 |
 | `cam_set` | `{"track": Bool}` | 人形追踪开/关（门铃带云台） |
+| `cam_set` | `{"human_detect": Bool}` | 人体侦测**总开关**（关了不侦测有人来；按门铃不受影响）。现在是开 |
+| `cam_set` | `{"guard": Bool}` | 追完回原位：追踪停下约 10 秒后云台转回原来的位置。现在是关 |
+| `cam_set` | `{"zones": [{"x1","y1","x2","y2"}…]}` | 侦测区域：0～3 个框，坐标是画面的 0～100 百分比（左上角 0,0）；空列表 = 整个画面。现在是整个画面 |
+| `gimbal` | `{"action": "selfcheck"}` | 云台自检：整圈转一下再停，门铃醒着才能做 |
 | `gimbal` | 同 `claude/doorbell-gimbal` 现在的写法 | 云台上下左右 |
 | `info` | 无 | 设备信息文字 |
 
@@ -44,7 +48,7 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
    - 按下补光灯/翻转/高清后，在画面上给个轻提示，比如「切换中，画面会顿一下」，几秒后自动消失。
 3. **按钮文案**：前门的 `torch` 按钮显示成「补光灯」（门铃的这个灯是补光，开了画面变彩色），普通监控还叫「夜视」。可以按 `features` 里有 `quality` 判断是门铃（只有门铃有高清按钮），或按设备名/类型判断，选简单可靠的。
 4. **状态同步**：按钮的开/关以 `cam_get` 回的 `night` / `flip` / `hd` 为准；`cam_set` / `torch` 回 `ok: true` 后本地先翻状态，下次 `cam_get` 再校正。`cam_set` 等回执用 30 秒（门铃可能要先被叫醒）。
-5. **门铃设置**（`features` 里有 `settings` 才显示）：在门铃设备页加一个「门铃设置」小节或二级页：移动侦测（开关）、侦测灵敏度（滑块 0–100，松手才发）、门铃音量（滑块 0–100，松手才发）、彩色夜视（开关）、人形追踪（开关）。初值取 `cam_get` 的对应字段，缺了就不预选。发完照 `text` 提示一下。
+5. **门铃设置**（`features` 里有 `settings` 才显示）：在门铃设备页加一个「门铃设置」小节或二级页：人体侦测（总开关，放最上面）、移动侦测（开关）、侦测灵敏度（滑块 0–100，松手才发）、侦测区域（在一张当前画面截图上拖框，最多 3 个，可清空）、门铃音量（滑块 0–100，松手才发）、彩色夜视（开关）、人形追踪（开关）、追完回原位（开关）。云台面板加一个「自检」按钮，按前弹确认「会整圈转一下」。初值取 `cam_get` 的对应字段，缺了就不预选。发完照 `text` 提示一下。
 6. **设备类型**：App 里前门要是「监控摄像头」类型才有这些按钮（`DeviceKind.guess` 按名字猜，「前门」会被猜成 iPhone）。确认设备设置里能选成监控；如果用户那边已经选好就不用管。
 
 ## 不要做的
@@ -53,9 +57,10 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
 - 不要让 App 去连厂家云或者厂家 App 的接口；门铃所有指令只走家里电脑的桥接。
 - 不要改桥接协议里的动作名和字段名（`cam_get` / `cam_set` / `torch` / `hd` / `flip` / `features` / `night`）。
 
-## 还没开放的（这次别做）
+## 故意不做的
 
-固件里还认 `guard_position`（守卫位）、`monitor_range`（监控范围）、`PIR`、`motor_set`，含义没摸清，桥接没开放，App 别画按钮。
+- 传输方式 `transport_type`：改了门铃推流方式可能变，家里电脑收不到画面。
+- 换 WiFi（`ssid`/`pwd`）：填错门铃直接掉线，只能重新配网；真要换路由器时再单独做。
 
 ## 版本和打包
 
@@ -69,6 +74,6 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
 - [ ] 0.3.5 ipa 出在 Release `yunkong-ios` 上，版本号对。
 - [ ] 前门设备页：显示 补光灯 / 上下翻转 / 高清·标清 / 信息 / 门铃设置 + 云台方向键；没有指示灯、镜像、对时、亮度对比度。
 - [ ] 按补光灯、翻转、高清：回执 `ok`，按钮状态跟着变；画面顿一下后自己回来，没有被当成直播结束。
-- [ ] 门铃设置小节：五项都能改，回执 `ok`，再进页面显示改过的值。
+- [ ] 门铃设置小节：八项 + 侦测区域都能改，回执 `ok`，再进页面显示改过的值。
 - [ ] 门铃睡着时按设置：提示「下次打开画面时生效」，不报错。
 - [ ] 普通监控（iWFCam 那台）的设备页和以前一样。
