@@ -1,4 +1,4 @@
-# 前门门铃：补光灯 / 翻转 / 高清 / 云台 / 门铃设置 接进 App（交给云端会话做）
+# 前门门铃：补光灯 / 翻转 / 高清 / 云台 / 门铃设置 / 对讲 / 门口记录 接进 App（交给云端会话做）
 
 > 写于 2026-12-19。桥接（家里电脑）这边已经做完并在跑，**这次只改 iPhone App（ios/）并出 ipa**，不用动桥接。
 
@@ -22,7 +22,7 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
 
 | 动作 | App 发的参数 | 作用 / 桥接回的 |
 |---|---|---|
-| `cam_get` | 无 | `state`：`features`（字符串数组，前门 = `["torch","flip","quality","info","settings"]`）、`note`（说明文字）、`hd`（bool，true=1920×1080）、`night`（bool，补光灯开着没有，门铃醒着时才有）、`flip`（bool）、`battery`（0–100）、`charging`（bool）；有 `settings` 时还有 `motion`（bool）、`motion_sens`（0–100）、`ring_volume`（0–100）、`color_night`（bool）、`track`（bool）、`human_detect`（bool）、`guard`（bool）、`zones`（框数组，百分比）——没改过的项可能缺，缺了就显示「未知」或不显示状态 |
+| `cam_get` | 无 | `state`：`features`（字符串数组，前门 = `["torch","flip","quality","info","settings","talk"]`）、`note`（说明文字）、`hd`（bool，true=1920×1080）、`night`（bool，补光灯开着没有，门铃醒着时才有）、`flip`（bool）、`battery`（0–100）、`charging`（bool）；有 `settings` 时还有 `motion`（bool）、`motion_sens`（0–100）、`ring_volume`（0–100）、`color_night`（bool）、`track`（bool）、`human_detect`（bool）、`guard`（bool）、`zones`（框数组，百分比）、`mic_gain`（0–200）——没改过的项可能缺，缺了就显示「未知」或不显示状态 |
 | `torch` | `on: Bool` | 补光灯开/关（门铃的 `ir_led`，开了夜里画面变彩色） |
 | `cam_set` | `{"hd": Bool}` | 切 1920×1080 / 1280×720 |
 | `cam_set` | `{"flip": true}` | **切换**一次上下翻转（转 180°，倒着装用）；切完的状态看下一次 `cam_get` 的 `flip` |
@@ -34,11 +34,31 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
 | `cam_set` | `{"human_detect": Bool}` | 人体侦测**总开关**（关了不侦测有人来；按门铃不受影响）。现在是开 |
 | `cam_set` | `{"guard": Bool}` | 追完回原位：追踪停下约 10 秒后云台转回原来的位置。现在是关 |
 | `cam_set` | `{"zones": [{"x1","y1","x2","y2"}…]}` | 侦测区域：0～3 个框，坐标是画面的 0～100 百分比（左上角 0,0）；空列表 = 整个画面。现在是整个画面 |
+| `cam_set` | `{"mic_gain": 0–200}` | 门口收音音量（百分比，100 = 原样，200 = 放大一倍，0 = 静音）。门铃的麦克风没有命令能调，这是家里电脑在转发声音时放大/调小，门铃睡着也能改，马上生效 |
+| `events` | `limit`（默认 30）、`before`（上一页最后一条的 `name`，翻页用） | 门铃事件列表（有人来 / 按门铃）：`events` 数组 + `more`（还有没有更早的）。每条和手机监控的录像列表**同一个格式**：`name`、`at`（毫秒时间戳）、`dur`（0）、`motions`、`video`（false，门铃事件只有截图）、`uploaded`、`size`、`labels`（「门口有人（人体感应）」/「有人按门铃」）、`sound`、`thumb`（base64 JPEG 小图）；多一个 `reason`（`PIR` / `RING`） |
+| `event_delete` | `name` | 删一条门铃事件 |
+| `talk` | `{"on": true, "room": "<房间名>"}` / `{"on": false}` | 对讲：手机说话 → 门铃喇叭。见下面「对讲」 |
 | `gimbal` | `{"action": "selfcheck"}` | 云台自检：整圈转一下再停，门铃醒着才能做 |
 | `gimbal` | 同 `claude/doorbell-gimbal` 现在的写法 | 云台上下左右 |
 | `info` | 无 | 设备信息文字 |
 
 桥接收到后会给门铃发本地设置命令并**等门铃回执**，门铃自己存档（叫醒后仍记得）；门铃睡着时设置先在桥接排队，**下次叫醒自动补发**，回的 `text` 里会说「存好了，下次…生效」。一条 `cam_set` 可以一次带多个键。
+
+### 对讲（手机 → 门铃喇叭，已在家里电脑上实测通）
+
+只能在**看着前门实时画面时**用（门铃醒着，对讲口通着）。流程：
+
+1. App 随机起一个房间名（比如 `talk-<随机>`），用直播同一个接口 `GET /api/agent/v1/stream?room=<房间名>&role=pub` 连上（WebSocket，同样带 `Authorization: Bearer`）；
+2. 发 `talk {"on": true, "room": <房间名>}`，回 `ok: true` 后开始推声音（回 `ok: false` 时 `text` 会说原因，比如门铃在睡）；
+3. 声音帧：WebSocket **二进制**消息，格式和直播里桥接发给 App 的声音**完全一样**：`0x02 0x02` + 8 字节大端时间戳（毫秒）+ **16 kHz 单声道 μ-law**，建议每 20 ms 一条（320 字节声音）；也收 `0x02 0x03` + 时间戳 + 16 kHz 16 位小端 PCM；
+4. 说完发 `talk {"on": false}` 并断开 WebSocket。桥接这边断开推流、关掉实时画面、或 20 秒没收到声音也会自己停。
+
+App 界面：前门直播画面下加一个「按住说话」按钮（`features` 里有 `talk` 才显示）。按下：要麦克风权限（Info.plist 加 `NSMicrophoneUsageDescription`「对讲时把你的声音传到门铃」）→ 连 pub → 发 talk on → 用 AVAudioEngine 录音、转 16 kHz μ-law 推；松手：发 talk off、断开。说话期间可以把直播的声音调小或静音，免得回声（门铃那边说话时它的麦克风本来就会静音）。延迟大约半秒，正常。
+
+### 门铃事件和手机提醒
+
+- 门铃感应到有人（`PIR`）或有人按门铃（`RING`，这台门铃没有按钮，暂时只会有 `PIR`）时，家里电脑会截一张图、记一条事件，并用 **ntfy** 推送到手机（用户已经装好 ntfy 订阅了，App 不用管推送）。
+- App 要做的：门铃设备页加一个「门口记录」入口，用 `events` 拉列表，复用手机监控那边的录像列表界面（同样的字段），点开看大图就用 `thumb`（门铃事件没有视频，`video: false` 时不要出播放按钮）；左滑删除发 `event_delete`。
 
 ## App 要做的
 
@@ -49,7 +69,9 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
 3. **按钮文案**：前门的 `torch` 按钮显示成「补光灯」（门铃的这个灯是补光，开了画面变彩色），普通监控还叫「夜视」。可以按 `features` 里有 `quality` 判断是门铃（只有门铃有高清按钮），或按设备名/类型判断，选简单可靠的。
 4. **状态同步**：按钮的开/关以 `cam_get` 回的 `night` / `flip` / `hd` 为准；`cam_set` / `torch` 回 `ok: true` 后本地先翻状态，下次 `cam_get` 再校正。`cam_set` 等回执用 30 秒（门铃可能要先被叫醒）。
 5. **门铃设置**（`features` 里有 `settings` 才显示）：在门铃设备页加一个「门铃设置」小节或二级页：人体侦测（总开关，放最上面）、移动侦测（开关）、侦测灵敏度（滑块 0–100，松手才发）、侦测区域（在一张当前画面截图上拖框，最多 3 个，可清空）、门铃音量（滑块 0–100，松手才发）、彩色夜视（开关）、人形追踪（开关）、追完回原位（开关）。云台面板加一个「自检」按钮，按前弹确认「会整圈转一下」。初值取 `cam_get` 的对应字段，缺了就不预选。发完照 `text` 提示一下。
-6. **设备类型**：App 里前门要是「监控摄像头」类型才有这些按钮（`DeviceKind.guess` 按名字猜，「前门」会被猜成 iPhone）。确认设备设置里能选成监控；如果用户那边已经选好就不用管。
+6. **门口收音音量**：门铃设置里加一个滑块「门口收音音量」0–200%（默认 100），对应 `cam_set {"mic_gain": n}`，松手才发。
+7. **对讲**和**门口记录**：照上面两节做。
+8. **设备类型**：App 里前门要是「监控摄像头」类型才有这些按钮（`DeviceKind.guess` 按名字猜，「前门」会被猜成 iPhone）。确认设备设置里能选成监控；如果用户那边已经选好就不用管。
 
 ## 不要做的
 
@@ -64,7 +86,7 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
 
 ## 版本和打包
 
-- `ios/project.yml` 里 `MARKETING_VERSION` 改成 **0.3.5**（必须比分支上的 0.3.4 和已发的 0.3.2（构建 16）都高；每次发给用户的包都要比上一次高）。
+- `ios/project.yml` 里 `MARKETING_VERSION` 要比 Release `yunkong-ios` 上**已经发过的最高版本**还高：0.3.5 还没发就用 **0.3.5**，已经发了就用 0.3.6（以此类推）。每次发给用户的包都要比上一次高。
 - 用 `.github/workflows/ios.yml` 出无签名 ipa，发到 Release `yunkong-ios`。macos-26 机器经常排不上，排不上就用 `runner=macos-15-intel`（有 Xcode 26）。
 - 仓库没有 `XIAOJU_TOKEN`，workflow 会跳过上传小橘云盘，这是正常的：出完 Release 告诉用户版本号和 Release 链接即可，家里电脑那边会负责传云盘。
 - 提交说明用中文，写清楚改了什么，末尾带版本号（照仓库以前的习惯）。
@@ -76,4 +98,7 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
 - [ ] 按补光灯、翻转、高清：回执 `ok`，按钮状态跟着变；画面顿一下后自己回来，没有被当成直播结束。
 - [ ] 门铃设置小节：八项 + 侦测区域都能改，回执 `ok`，再进页面显示改过的值。
 - [ ] 门铃睡着时按设置：提示「下次打开画面时生效」，不报错。
+- [ ] 门口收音音量滑块能改，回执 `ok`。
+- [ ] 看前门直播时「按住说话」：要麦克风权限，回执 `ok`，松手后桥接回「对讲停了」；门铃睡着时提示先打开画面。
+- [ ] 门口记录：能拉到列表（可能是空的），有小图，能删。
 - [ ] 普通监控（iWFCam 那台）的设备页和以前一样。
