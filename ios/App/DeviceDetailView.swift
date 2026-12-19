@@ -52,6 +52,9 @@ struct DeviceDetailView: View {
             if d.kind == .camera && GimbalPad.supported(d.name) == true {
                 Section { GimbalPad(device: d) }
             }
+            if d.kind == .camera && cam.features?.contains("talk") == true {
+                Section { TalkButton(device: d) }
+            }
             Section { stats(d, st) }
             Section {
                 controls(d, st)
@@ -292,6 +295,7 @@ struct DeviceDetailView: View {
         cam.colorNight = st["color_night"] as? Bool
         cam.track = st["track"] as? Bool
         cam.guardBack = st["guard"] as? Bool
+        cam.micGain = (st["mic_gain"] as? NSNumber)?.doubleValue
         if let z = st["zones"] as? [[String: Any]] { cam.zones = z.compactMap(Zone.init(json:)) } else { cam.zones = nil }
         cam.loaded = true
     }
@@ -327,13 +331,17 @@ struct DeviceDetailView: View {
                 }
             }
             bellSlider("门铃音量", "speaker.wave.2.fill", cam.ringVolume, key: "ring_volume", n) { cam.ringVolume = $0 }
+            BellSlider(title: "门口收音音量", symbol: "mic.fill", value: cam.micGain, busy: setting("mic_gain"),
+                       range: 0...200, unit: "%", fallback: 100) { v in
+                await bellSet(n, ["mic_gain": Int(v)], key: "mic_gain") { cam.micGain = v }
+            }
             onOff("彩色夜视", "moon.haze.fill", cam.colorNight, key: "color_night", n) { cam.colorNight = $0 }
             onOff("人形追踪", "person.crop.rectangle", cam.track, key: "track", n) { cam.track = $0 }
             onOff("追完回原位", "arrow.uturn.backward", cam.guardBack, key: "guard", n) { cam.guardBack = $0 }
         } header: {
             Text("门铃设置")
         } footer: {
-            Text(cam.settingsNote ?? "人体侦测是总开关，关了不侦测有人来（按门铃不受影响）。追完回原位 = 追踪停下约 10 秒后云台转回原来的位置。门铃睡着时改的设置下次叫醒自动生效。")
+            Text(cam.settingsNote ?? "人体侦测是总开关，关了不侦测有人来（按门铃不受影响）。追完回原位 = 追踪停下约 10 秒后云台转回原来的位置。门口收音音量是家里电脑转发声音时放大 / 调小（100% = 原样），马上生效。门铃睡着时改的设置下次叫醒自动生效。")
         }
     }
 
@@ -433,6 +441,11 @@ struct DeviceDetailView: View {
     @ViewBuilder private func features(_ d: Device) -> some View {
         if d.kind.hasMotion || d.kind.hasGimbal || d.kind.hasPlayback || d.kind == .android {
             Section {
+                if d.kind == .camera && bell(d.name) {
+                    NavigationLink { DoorEventsView(device: d) } label: {
+                        feature("门口记录", "有人来时家里电脑截的图", "person.crop.rectangle.stack.fill", Color(uiColor: .systemBlue))
+                    }
+                }
                 if d.kind.hasPlayback {
                     NavigationLink(value: Route.playback(d.name)) {
                         feature("录像回放", d.kind == .camera ? "家里电脑录的" : "移动侦测录的，按时间看",
@@ -506,6 +519,7 @@ struct CamSettings {
     var track: Bool?
     var guardBack: Bool?
     var zones: [Zone]?
+    var micGain: Double?
     var settingsNote: String?
 
     func has(_ a: String) -> Bool { features?.contains(a) ?? (a != "quality") }
@@ -804,6 +818,9 @@ struct BellSlider: View {
     let symbol: String
     let value: Double?
     let busy: Bool
+    var range: ClosedRange<Double> = 0...100
+    var unit = ""
+    var fallback = 50.0   // 读不到现在的值时滑块停在哪
     let send: (Double) async -> Void
     @State private var draft: Double?
 
@@ -813,9 +830,9 @@ struct BellSlider: View {
                 Label(title, systemImage: symbol)
                 Spacer()
                 if busy { ProgressView().controlSize(.small) }
-                Text((draft ?? value).map { "\(Int($0))" } ?? "未知").monospacedDigit().foregroundStyle(Theme.muted)
+                Text((draft ?? value).map { "\(Int($0))\(unit)" } ?? "未知").monospacedDigit().foregroundStyle(Theme.muted)
             }
-            Slider(value: Binding(get: { draft ?? value ?? 50 }, set: { draft = $0 }), in: 0...100, step: 5) { editing in
+            Slider(value: Binding(get: { draft ?? value ?? fallback }, set: { draft = $0 }), in: range, step: 5) { editing in
                 guard !editing, let v = draft else { return }
                 Haptics.tap()
                 Task {
@@ -946,5 +963,107 @@ struct ZoneEditor: View {
         func cy(_ y: CGFloat) -> CGFloat { min(max(y / size.height, 0), 1) }
         let x1 = cx(a.x), x2 = cx(b.x), y1 = cy(a.y), y2 = cy(b.y)
         return CGRect(x: min(x1, x2), y: min(y1, y2), width: abs(x2 - x1), height: abs(y2 - y1))
+    }
+}
+
+// MARK: 门口记录（前门门铃：有人来 / 按门铃时家里电脑截的图）
+
+/// 和手机监控的录像列表同一个格式（events / event_delete），门铃事件只有截图（video: false），点开看大图。
+struct DoorEventsView: View {
+    let device: Device
+    @StateObject private var m = RemoteMonitor()
+    @State private var showing: MonitorEvent?
+
+    var body: some View {
+        List {
+            Section {
+                if m.events.isEmpty {
+                    Text(m.loaded ? "还没有记录" : (m.busy ? "正在问家里电脑…" : (m.note.isEmpty ? "下拉刷新" : m.note)))
+                        .foregroundStyle(Theme.muted)
+                }
+                ForEach(m.events) { e in
+                    Button { Haptics.tap(); showing = e } label: { row(e) }
+                        .buttonStyle(.plain)
+                        .swipeActions {
+                            Button(role: .destructive) { Task { await m.delete(e) } } label: { Label("删", systemImage: "trash") }
+                        }
+                }
+                if m.moreEvents {
+                    Button("更早的…") { Task { await m.loadEvents(more: true) } }
+                }
+            } footer: {
+                Text(!m.note.isEmpty && !m.events.isEmpty ? m.note
+                     : "门铃感应到有人、有人按门铃时，家里电脑截一张图记在这里，并用 ntfy 推到手机。左滑删除。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .navigationTitle("门口记录")
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await m.loadEvents() }
+        .task {
+            m.use(device.name)
+            await m.loadEvents()
+            if m.note.isEmpty || !m.events.isEmpty { m.markLoaded() }
+        }
+        .sheet(item: $showing) { e in DoorEventDetail(event: e) }
+    }
+
+    private func row(_ e: MonitorEvent) -> some View {
+        HStack(spacing: 12) {
+            Group {
+                if let t = e.thumb {
+                    Image(uiImage: t).resizable().scaledToFill()
+                } else {
+                    Color.black.opacity(0.3).overlay { Image(systemName: "photo").foregroundStyle(Theme.muted) }
+                }
+            }
+            .frame(width: 80, height: 45).clipShape(RoundedRectangle(cornerRadius: 6))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.time.string(from: e.at)).foregroundStyle(Theme.text)
+                Text(e.labels.isEmpty ? "门口有动静" : e.labels).font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.orangeText)
+            }
+            Spacer()
+        }
+        .contentShape(Rectangle())
+    }
+
+    static let time: DateFormatter = { let f = DateFormatter(); f.dateFormat = "M月d日 HH:mm:ss"; return f }()
+}
+
+private struct DoorEventDetail: View {
+    let event: MonitorEvent
+    @Environment(\.dismiss) private var dismiss
+    @State private var saved = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                if let t = event.thumb {
+                    Image(uiImage: t).resizable().scaledToFit()
+                        .clipShape(RoundedRectangle(cornerRadius: 10))
+                } else {
+                    ContentUnavailableView("没有截图", systemImage: "photo")
+                }
+                Text(event.labels.isEmpty ? "门口有动静" : event.labels).font(.headline)
+                Text(DoorEventsView.time.string(from: event.at)).foregroundStyle(Theme.muted)
+                Spacer()
+            }
+            .padding()
+            .navigationTitle("门口记录")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                if let t = event.thumb {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button {
+                            UIImageWriteToSavedPhotosAlbum(t, nil, nil, nil)
+                            Haptics.success(); saved = true
+                        } label: { Label(saved ? "已存" : "存相册", systemImage: saved ? "checkmark" : "square.and.arrow.down") }
+                    }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
     }
 }

@@ -550,6 +550,9 @@ final class RemoteVideo: ObservableObject {
 
     /// 直播中开关声音（只换本机播不播，不重新连）。开播时没向对方要声音的做不到，返回 false。
     @discardableResult
+    /// 现在在不在播对方的声音（对讲时先关掉，说完再开回来）
+    var playingSound: Bool { withAudio }
+
     func setSound(_ on: Bool) -> Bool {
         guard running, audioRequested else { return false }
         if on != withAudio { if on { enableAudio() } else { disableAudio() } }

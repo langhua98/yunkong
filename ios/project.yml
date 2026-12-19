@@ -11,7 +11,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.3.6"
+    MARKETING_VERSION: "0.3.7"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
 targets:
@@ -37,6 +37,8 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         # 移动侦测的录像、照片可以存到相册
         NSPhotoLibraryAddUsageDescription: 把监控拍的照片和录像存到相册
+        # 前门门铃对讲：按住说话时把声音传到门铃喇叭
+        NSMicrophoneUsageDescription: 对讲时把你的声音传到门铃
         # 实时画面在同一个 Wi-Fi 里直连对方手机（ws://局域网地址，不加密）
         NSLocalNetworkUsageDescription: 实时画面在同一个 Wi‑Fi 里直接连对方手机，更快更省流量
         NSAppTransportSecurity:

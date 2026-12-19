@@ -68,6 +68,9 @@ final class RemoteMonitor: ObservableObject {
     /// 演示模式（截图用）：放几段假的录像
     func demo(_ list: [MonitorEvent]) { events = list; loaded = true }
 
+    /// 只看列表、不问状态的地方（门口记录）：列表拉到了就算读好了
+    func markLoaded() { loaded = true }
+
     /// 发一条指令，等回执（即时信箱）。
     func call(_ action: String, _ extra: [String: Any] = [:], wait: Int = 30) async -> [String: Any]? {
         let s = Store.shared
@@ -225,7 +228,7 @@ final class RemoteMonitor: ObservableObject {
                                 labels: (o["labels"] as? String) ?? "", sound: (o["sound"] as? Bool) ?? false, thumb: thumb)
         }
         events = more ? events + got : got
-        moreEvents = got.count >= 30
+        moreEvents = (r["more"] as? Bool) ?? (got.count >= 30)
         if !more { note = "" }
     }
 
