@@ -443,12 +443,13 @@ struct DeviceDetailView: View {
             Section {
                 if d.kind == .camera && bell(d.name) {
                     NavigationLink { DoorEventsView(device: d) } label: {
-                        feature("门口记录", "有人来时家里电脑截的图", "person.crop.rectangle.stack.fill", Color(uiColor: .systemBlue))
+                        feature("门口记录", "有人来时的截图和录像", "person.crop.rectangle.stack.fill", Color(uiColor: .systemBlue))
                     }
                 }
-                if d.kind.hasPlayback {
+                // 门铃：桥接说有 record 才有录像回放（和家里监控同一个页面）
+                if d.kind.hasPlayback && (d.kind != .camera || !bell(d.name) || cam.has("record")) {
                     NavigationLink(value: Route.playback(d.name)) {
-                        feature("录像回放", d.kind == .camera ? "家里电脑录的" : "移动侦测录的，按时间看",
+                        feature("录像回放", d.kind == .camera ? (bell(d.name) ? "有人来录的、全天录像" : "家里电脑录的") : "移动侦测录的，按时间看",
                                 "play.rectangle.on.rectangle.fill", Color(uiColor: .systemRed))
                     }
                 }
@@ -968,11 +969,15 @@ struct ZoneEditor: View {
 
 // MARK: 门口记录（前门门铃：有人来 / 按门铃时家里电脑截的图）
 
-/// 和手机监控的录像列表同一个格式（events / event_delete），门铃事件只有截图（video: false），点开看大图。
+/// 和手机监控的录像列表同一个格式（events / event_get / event_delete）。
+/// 有录像的（video: true，有人来时电脑录的 20 秒）点开就放：传好云盘的从云盘放，还没传完的问家里电脑要；
+/// 只有截图的（video: false）点开看大图。
 struct DoorEventsView: View {
     let device: Device
     @StateObject private var m = RemoteMonitor()
     @State private var showing: MonitorEvent?
+    @State private var playing: URL?
+    @State private var playingEvent: MonitorEvent?
 
     var body: some View {
         List {
@@ -982,18 +987,21 @@ struct DoorEventsView: View {
                         .foregroundStyle(Theme.muted)
                 }
                 ForEach(m.events) { e in
-                    Button { Haptics.tap(); showing = e } label: { row(e) }
+                    Button { tap(e) } label: { row(e) }
                         .buttonStyle(.plain)
                         .swipeActions {
                             Button(role: .destructive) { Task { await m.delete(e) } } label: { Label("删", systemImage: "trash") }
                         }
                 }
+                if !m.opening.isEmpty {
+                    Text(m.note.isEmpty ? "打开中…" : m.note).font(.footnote).foregroundStyle(Theme.orangeText)
+                }
                 if m.moreEvents {
                     Button("更早的…") { Task { await m.loadEvents(more: true) } }
                 }
             } footer: {
-                Text(!m.note.isEmpty && !m.events.isEmpty ? m.note
-                     : "门铃感应到有人、有人按门铃时，家里电脑截一张图记在这里，并用 ntfy 推到手机。左滑删除。")
+                Text(!m.note.isEmpty && !m.events.isEmpty && m.opening.isEmpty ? m.note
+                     : "门铃感应到有人、有人按门铃时，家里电脑截一张图、录一段 20 秒的视频记在这里，并用 ntfy 推到手机。录像先存在家里电脑，传好云盘后从云盘放。左滑删除。")
             }
         }
         .listStyle(.insetGrouped)
@@ -1006,6 +1014,23 @@ struct DoorEventsView: View {
             if m.note.isEmpty || !m.events.isEmpty { m.markLoaded() }
         }
         .sheet(item: $showing) { e in DoorEventDetail(event: e) }
+        .sheet(item: Binding(get: { playing.map { PlayItem(url: $0) } }, set: { playing = $0?.url })) { item in
+            MonitorPlayer(url: item.url, fallback: {
+                // 中转放不了：改从云盘整段下（还没传完的问家里电脑要）
+                guard let e = playingEvent else { return nil }
+                return await m.fetch(e, viaRelay: false)
+            })
+        }
+    }
+
+    /// 有录像就放，没有就看截图
+    private func tap(_ e: MonitorEvent) {
+        Haptics.tap()
+        guard e.hasMedia else { showing = e; return }
+        guard m.opening.isEmpty else { return }
+        Task {
+            if let u = await m.open(e) { playingEvent = e; playing = u }
+        }
     }
 
     private func row(_ e: MonitorEvent) -> some View {
@@ -1018,10 +1043,19 @@ struct DoorEventsView: View {
                 }
             }
             .frame(width: 80, height: 45).clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay {
+                if e.video {
+                    Image(systemName: m.opening == e.name ? "hourglass" : "play.circle.fill")
+                        .font(.title3).foregroundStyle(.white).shadow(radius: 2)
+                }
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(Self.time.string(from: e.at)).foregroundStyle(Theme.text)
                 Text(e.labels.isEmpty ? "门口有动静" : e.labels).font(.footnote.weight(.semibold))
                     .foregroundStyle(Theme.orangeText)
+                if e.video && e.uploaded.isEmpty {
+                    Text("录像还在家里电脑上，没传完云盘").font(.caption2).foregroundStyle(Theme.muted)
+                }
             }
             Spacer()
         }

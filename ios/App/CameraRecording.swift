@@ -148,11 +148,14 @@ struct RecSettings {
 
 struct RecordingSettingsView: View {
     @ObservedObject var m: RemoteMonitor
+    /// 前门门铃：门铃一直醒着才能全天录、只在插电时录；没有「晚上自动开夜视」
+    var bell = false
     @Environment(\.dismiss) private var dismiss
     @State private var s = RecSettings()
     @State private var status: [String: Any] = [:]
     @State private var loaded = false
     @State private var note = ""
+    @State private var reply = ""   // rec_set 回的话（直接给人看）
 
     var body: some View {
         NavigationStack {
@@ -163,7 +166,12 @@ struct RecordingSettingsView: View {
                 } header: {
                     Text("录像")
                 } footer: {
-                    Text("全天录像每 10 分钟一段，一天大约 5 GB；有动静的另外存一段，动之前几秒也在里面。都存在小橘云盘（Telegram 频道），永久保留，不占家里电脑的硬盘。")
+                    Text(bell
+                         ? "全天录像：门铃会一直醒着，只在插电时录，拔了电自动停；每 10 分钟一段，先存家里电脑再传小橘云盘。没开全天录像时，门铃被人体感应叫醒就录一段 20 秒。"
+                         : "全天录像每 10 分钟一段，一天大约 5 GB；有动静的另外存一段，动之前几秒也在里面。都存在小橘云盘（Telegram 频道），永久保留，不占家里电脑的硬盘。")
+                }
+                if !reply.isEmpty {
+                    Section { Text(reply).font(.footnote).foregroundStyle(Theme.muted) }
                 }
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
@@ -188,7 +196,7 @@ struct RecordingSettingsView: View {
                     Text("灵敏度越高，越小的动静也算。画面左上角的时间水印不算；开关灯、夜视切换那一下也不算。")
                 }
                 .disabled(!s.motion)
-                Section {
+                if !bell { Section {
                     Toggle("晚上自动开夜视", isOn: flag(\.night, "night"))
                     if let n = status["ir_note"] as? String, !n.isEmpty {
                         Text(n).font(.footnote).foregroundStyle(Theme.muted)
@@ -197,9 +205,15 @@ struct RecordingSettingsView: View {
                     Text("夜视")
                 } footer: {
                     Text("太阳下山 15 分钟后开，日出 15 分钟后关；白天屋里太暗（拉着窗帘）也会开。你在 App 里手动开关过夜视，就到下次天亮或天黑之前不自动管。")
-                }
+                } }
                 Section("现在") {
                     LabeledContent("录像", value: (status["recording"] as? Bool) == true ? "正在录" : "没在录")
+                    if let on = status["allday_on"] as? Bool {
+                        LabeledContent("全天录像", value: on ? "正在录" : "没在录")
+                    }
+                    if let w = status["why_not"] as? String, !w.isEmpty {
+                        Text("没在录：\(w)").font(.footnote).foregroundStyle(Theme.orangeText)
+                    }
                     LabeledContent("今天全天录了", value: minutes(int("today_minutes")))
                     LabeledContent("今天有动静", value: "\(int("today_events")) 段")
                     LabeledContent("等着传云盘", value: int("pending") == 0 ? "没有" :
@@ -248,7 +262,10 @@ struct RecordingSettingsView: View {
         Haptics.tap()
         guard !Demo.on else { return }
         Task { @MainActor in
-            if let r = await m.call("rec_set", changes, wait: 25) { apply(r) } else { note = m.note.isEmpty ? "没保存上：家里电脑没回答" : m.note }
+            if let r = await m.call("rec_set", changes, wait: 25) {
+                apply(r)
+                if (r["ok"] as? Bool) != false { reply = (r["text"] as? String) ?? "" }
+            } else { note = m.note.isEmpty ? "没保存上：家里电脑没回答" : m.note }
         }
     }
 

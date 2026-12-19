@@ -525,7 +525,7 @@ struct RemoteMonitorView: View {
     private static let time: DateFormatter = { let f = DateFormatter(); f.dateFormat = "M月d日 HH:mm:ss"; return f }()
 }
 
-private struct PlayItem: Identifiable {
+struct PlayItem: Identifiable {
     let url: URL
     var id: String { url.path }
 }
@@ -558,7 +558,7 @@ private struct SoundClipPlayer: View {
 
 /// 放一段录像（或听录音、看截图），可以存相册、分享。
 /// url 可以是中转地址（边下边放）：20 秒还放不起来或者出错，就用 fallback 从云盘整段下了再放。
-private struct MonitorPlayer: View {
+struct MonitorPlayer: View {
     let url: URL
     var fallback: (() async -> URL?)? = nil
     @State private var current: URL?
@@ -570,6 +570,12 @@ private struct MonitorPlayer: View {
     private var shown: URL { current ?? url }
     private var isSound: Bool { shown.pathExtension == "wav" }
     private var isPhoto: Bool { shown.pathExtension == "jpg" }
+
+    // 门口记录（DeviceDetailView.swift）也用：有 private 的 @State 时自动生成的 init 只在本文件能用
+    init(url: URL, fallback: (() async -> URL?)? = nil) {
+        self.url = url
+        self.fallback = fallback
+    }
 
     var body: some View {
         NavigationStack {

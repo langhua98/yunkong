@@ -72,7 +72,7 @@ struct PlaybackView: View {
                 }
             }
         }
-        .sheet(isPresented: $showSettings) { RecordingSettingsView(m: m) }
+        .sheet(isPresented: $showSettings) { RecordingSettingsView(m: m, bell: CamSettings.isBell(name)) }
         .background(wide ? Color.black : Theme.bg)
         .toolbar(wide ? .hidden : .visible, for: .navigationBar)
         .toolbar(wide ? .hidden : .visible, for: .tabBar)
