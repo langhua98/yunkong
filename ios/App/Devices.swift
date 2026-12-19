@@ -63,7 +63,7 @@ enum DeviceKind: String, Codable, CaseIterable, Identifiable {
     /// 按名字猜类型：法莉娅是 A～D
     static func guess(_ name: String) -> DeviceKind {
         if ["A", "B", "C", "D"].contains(name.uppercased()) { return .android }
-        if name.contains("监控") || name.lowercased().contains("cam") { return .camera }
+        if name.contains("监控") || name.contains("门铃") || name == "前门" || name.lowercased().contains("cam") { return .camera }
         return .iphone
     }
 }

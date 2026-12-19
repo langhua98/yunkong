@@ -37,6 +37,8 @@ struct LiveView: View {
     @State private var landscape = true
 
     private var isCamera: Bool { device.kind == .camera }
+    /// 前门门铃：灯是补光灯，开关走桥接的 torch 指令（门铃会重启编码器，画面顿一下）
+    private var isBell: Bool { isCamera && CamSettings.isBell(device.name) }
     private var frame: UIImage? { Demo.on ? Demo.liveFrame(device) : video.frame }
     private var isLive: Bool { frame != nil }
 
@@ -229,18 +231,24 @@ struct LiveView: View {
             } else {
                 barButton("speaker.slash", isCamera ? "开声音" : "开声音（会重新连接）") { sound = true; applySound() }
             }
-            barButton(isCamera ? "moon.stars.fill" : (torch ? "flashlight.on.fill" : "flashlight.off.fill"),
-                      isCamera ? "夜视" : "手电", on: torch, onColor: isCamera ? Color(uiColor: .systemIndigo) : Color(uiColor: .systemYellow),
-                      disabled: !isCamera && lens == "front") {
-                torch.toggle()
-                if video.running {
-                    video.adjust(["torch": torch])
-                } else if !Demo.on {
-                    let on = torch
-                    Task { await RemoteControl.shared.send("torch", to: device.name, on: on) }
+            if isBell {
+                barButton(torch ? "lightbulb.max.fill" : "lightbulb", "补光灯", on: torch, onColor: Color(uiColor: .systemYellow)) {
+                    bellTorch()
                 }
-                devices.setTorch(torch, for: device.name)
-                show(torch ? (isCamera ? "夜视红外开了" : "手电开了") : (isCamera ? "夜视红外关了" : "手电关了"))
+            } else {
+                barButton(isCamera ? "moon.stars.fill" : (torch ? "flashlight.on.fill" : "flashlight.off.fill"),
+                          isCamera ? "夜视" : "手电", on: torch, onColor: isCamera ? Color(uiColor: .systemIndigo) : Color(uiColor: .systemYellow),
+                          disabled: !isCamera && lens == "front") {
+                    torch.toggle()
+                    if video.running {
+                        video.adjust(["torch": torch])
+                    } else if !Demo.on {
+                        let on = torch
+                        Task { await RemoteControl.shared.send("torch", to: device.name, on: on) }
+                    }
+                    devices.setTorch(torch, for: device.name)
+                    show(torch ? (isCamera ? "夜视红外开了" : "手电开了") : (isCamera ? "夜视红外关了" : "手电关了"))
+                }
             }
             barButton("camera.viewfinder", "截图", big: true) { capture() }
             if !isCamera {
@@ -385,6 +393,31 @@ struct LiveView: View {
             EventStore.shared.add(target: device.name, action: "video", text: "实时画面截图（已存到相册）", outcome: .ok, image: img)
         }
         show("已存到相册")
+    }
+
+    /// 门铃的补光灯：发给桥接，回 ok 才算开 / 关了；切完画面会断 2～3 秒，桥接会重新叫门铃推流
+    private func bellTorch() {
+        guard !Demo.on else { torch.toggle(); return }
+        let on = !torch
+        let rc = RemoteControl.shared
+        guard !rc.isPending("torch", on: device.name) else { return }
+        show(on ? "正在开补光灯…" : "正在关补光灯…")
+        Task {
+            guard await rc.send("torch", to: device.name, on: on, wait: 30),
+                  (rc.reply("torch", from: device.name)?["ok"] as? Bool) ?? true else {
+                show("补光灯没切成，看「记录」里桥接回的话")
+                return
+            }
+            torch = on
+            devices.setTorch(on, for: device.name)
+            let text = (rc.reply("torch", from: device.name)?["text"] as? String) ?? ""
+            if text.contains("下次") {
+                show(text.split(separator: "\n").first.map(String.init) ?? text)
+            } else {
+                video.expectBlip()
+                show(on ? "补光灯开了，画面会顿一下" : "补光灯关了，画面会顿一下")
+            }
+        }
     }
 
     private func show(_ s: String) {

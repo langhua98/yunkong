@@ -15,6 +15,8 @@ struct DeviceDetailView: View {
     @State private var selected: ConsoleEvent?
     @State private var holding: Device?   // 设备页开着就一直接着实时画面（往下翻也不断）
     @State private var cam = CamSettings()  // 监控：指示灯、亮度、对比度（打开页面时从桥接读一次）
+    @State private var blip = ""            // 门铃改设置后画面上的轻提示（几秒后自己消失）
+    @State private var blipTask: Task<Void, Never>?
 
     var body: some View {
         if let d = devices.device(name) {
@@ -29,7 +31,21 @@ struct DeviceDetailView: View {
         let recent = Array(events.list(for: d.name).prefix(4))
         return List {
             if d.kind.hasVideo {
-                Section { InlinePlayer(device: d, video: LiveHub.shared.video(d.name), fixPair: { editing = true }) { live = true } }
+                Section {
+                    InlinePlayer(device: d, video: LiveHub.shared.video(d.name), fixPair: { editing = true }) { live = true }
+                        .overlay(alignment: .top) {
+                            if !blip.isEmpty {
+                                Label(blip, systemImage: "arrow.triangle.2.circlepath")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(.white)
+                                    .lineLimit(2).multilineTextAlignment(.center)
+                                    .padding(.horizontal, 12).padding(.vertical, 6)
+                                    .background(.black.opacity(0.6), in: Capsule())
+                                    .padding(.top, 44).padding(.horizontal, 16)
+                                    .transition(.opacity.combined(with: .move(edge: .top)))
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                }
                     .listRowInsets(EdgeInsets())
                     .listRowBackground(Color.black)
             }
@@ -162,10 +178,20 @@ struct DeviceDetailView: View {
             }
         case "torch":
             let on = st?.torch == true
-            button(ControlTile(title: d.kind == .camera ? "夜视" : "手电",
-                               symbol: d.kind == .camera ? "moon.stars.fill" : (on ? "flashlight.on.fill" : "flashlight.off.fill"),
-                               on: on, onColor: d.kind == .camera ? Theme.night : Theme.torch, busy: pending("torch", n))) {
-                if await control.send("torch", to: n, on: !on) { devices.setTorch(!on, for: n) }
+            if bell(n) {
+                // 门铃的灯是补光灯（ir_led）：开了夜里画面变彩色
+                button(ControlTile(title: "补光灯", symbol: on ? "lightbulb.max.fill" : "lightbulb",
+                                   on: on, onColor: Theme.torch, busy: pending("torch", n))) {
+                    guard await control.send("torch", to: n, on: !on, wait: 30), ok("torch", n) else { return }
+                    devices.setTorch(!on, for: n)
+                    showBlip(n, reply: "torch")
+                }
+            } else {
+                button(ControlTile(title: d.kind == .camera ? "夜视" : "手电",
+                                   symbol: d.kind == .camera ? "moon.stars.fill" : (on ? "flashlight.on.fill" : "flashlight.off.fill"),
+                                   on: on, onColor: d.kind == .camera ? Theme.night : Theme.torch, busy: pending("torch", n))) {
+                    if await control.send("torch", to: n, on: !on) { devices.setTorch(!on, for: n) }
+                }
             }
         case "led":
             let on = cam.led == true
@@ -177,12 +203,12 @@ struct DeviceDetailView: View {
             let on = cam.flip == true
             button(ControlTile(title: "上下翻转", symbol: "arrow.up.and.down.righttriangle.up.righttriangle.down",
                                on: on, busy: setting("flip"))) {
-                await camSet(n, ["flip": true], key: "flip") { if cam.flip != nil { cam.flip = !on } }
+                await camSet(n, ["flip": true], key: "flip") { if cam.flip != nil { cam.flip = !on }; showBlip(n, reply: "cam_set") }
             }
         case "quality":
             let on = cam.hd == true
             button(ControlTile(title: on ? "高清" : "标清", symbol: "tv", on: on, busy: setting("hd"))) {
-                await camSet(n, ["hd": !on], key: "hd") { cam.hd = !on }
+                await camSet(n, ["hd": !on], key: "hd") { cam.hd = !on; showBlip(n, reply: "cam_set") }
             }
         case "mirror":
             button(ControlTile(title: "左右镜像", symbol: "arrow.left.and.right.righttriangle.left.righttriangle.right",
@@ -216,6 +242,29 @@ struct DeviceDetailView: View {
 
     private func pending(_ a: String, _ n: String) -> Bool { control.isPending(a, on: n) }
 
+    /// 是不是门铃：桥接这次说了就按这次的，还没读到就按上次记在手机上的（免得按钮先显示「夜视」再变）
+    private func bell(_ n: String) -> Bool { cam.features.map { $0.contains("quality") } ?? CamSettings.isBell(n) }
+
+    /// 回执里 ok 不是 false（没有这个字段的当成功）
+    private func ok(_ a: String, _ n: String) -> Bool { (control.reply(a, from: n)?["ok"] as? Bool) ?? true }
+
+    /// 门铃改了设置：画面会断 2～3 秒（门铃重启视频编码器，桥接会重新叫它推流），在画面上轻轻说一声，几秒后消失。
+    /// 门铃睡着时桥接先存着、下次叫醒再发，回的话里会说「下次打开画面时生效」，这时就显示它回的话，画面不会断。
+    private func showBlip(_ n: String, reply a: String) {
+        guard bell(n) else { return }
+        let text = (control.reply(a, from: n)?["text"] as? String) ?? ""
+        let later = text.contains("下次")
+        if !later { LiveHub.shared.video(n).expectBlip() }
+        let msg = later ? (text.split(separator: "\n").first.map(String.init) ?? text) : "切换中，画面会顿一下"
+        blipTask?.cancel()
+        withAnimation(.snappy) { blip = msg }
+        blipTask = Task {
+            try? await Task.sleep(nanoseconds: later ? 5_000_000_000 : 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut) { blip = "" }
+        }
+    }
+
     // MARK: 监控的设置（指示灯、翻转、镜像、亮度、对比度、对时）
 
     private func setting(_ key: String) -> Bool { cam.busy.contains(key) }
@@ -229,7 +278,10 @@ struct DeviceDetailView: View {
         if let v = st["night"] as? Bool { devices.setTorch(v, for: n) }
         if let v = st["flip"] as? Bool { cam.flip = v }
         if let v = st["hd"] as? Bool { cam.hd = v }
-        if let v = st["features"] as? [String] { cam.features = v }
+        if let v = st["features"] as? [String] {
+            cam.features = v
+            CamSettings.rememberBell(n, cam.isBell)   // 全屏画面里的补光灯按钮也要知道
+        }
         if let v = st["note"] as? String { cam.note = v }
         cam.loaded = true
     }
@@ -365,6 +417,12 @@ struct CamSettings {
     var note: String?
 
     func has(_ a: String) -> Bool { features?.contains(a) ?? (a != "quality") }
+    /// 门铃：只有门铃有「高清/标清」（桥接给的 features 里有 quality）
+    var isBell: Bool { features?.contains("quality") == true }
+
+    /// 记在手机上：这台是不是门铃（打开过设备页才知道）
+    static func rememberBell(_ name: String, _ bell: Bool) { UserDefaults.standard.set(bell, forKey: "cam.bell." + name) }
+    static func isBell(_ name: String) -> Bool { UserDefaults.standard.bool(forKey: "cam.bell." + name) }
 }
 
 // MARK: 画面下面的云台方向键（门铃）

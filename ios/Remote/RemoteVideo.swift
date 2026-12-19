@@ -61,6 +61,14 @@ final class RemoteVideo: ObservableObject {
     private var lastDataAt = Date()            // 最后收到任何东西（画面、声音、文字）的时间
     private var endWhy = ""                    // 为什么结束（显示给人看）
     private var guardTask: Task<Void, Never>?
+    private var blipUntil = Date.distantPast   // 刚改了门铃设置：这之前断一下是正常的（见 expectBlip）
+
+    /// 门铃每改一次设置（补光灯、翻转、高清）都会重启视频编码器，本地推流断 2～3 秒，桥接会自动重新叫它推流。
+    /// 这段时间里推流端断开、几秒没画面都不当问题：画面先停在最后一帧，不清掉、不说「对方断开了」；
+    /// 过了这段时间还没回来，照旧走 watchdog 的等待 / 重新叫推流。
+    func expectBlip(_ seconds: TimeInterval = 10) {
+        blipUntil = Date().addingTimeInterval(seconds)
+    }
 
     private func live(_ g: Int) -> Bool { running && gen == g }
 
@@ -331,6 +339,7 @@ final class RemoteVideo: ObservableObject {
                 let now = Date()
                 let stalled = self.frames > 0 && now.timeIntervalSince(self.lastVideoAt) > 10
                 guard self.pubGone || stalled else { troubleAt = nil; resentAt = nil; continue }
+                if now < self.blipUntil { continue }   // 刚改了门铃设置，断一下是正常的，等它自己回来
                 let since = troubleAt ?? now
                 if troubleAt == nil {
                     troubleAt = now
