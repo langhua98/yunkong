@@ -24,6 +24,8 @@
 - 改了 `ios/` 推到 main，GitHub Actions（`.github/workflows/ios.yml`）会在 Mac 上自动编，新 ipa 发到 Release「yunkong-ios」。仓库加了 secret `XIAOJU_TOKEN` 的话还会传到小橘云盘「软件包」。
 - 要求 iOS 17 以上。
 
+云端和家里电脑的分工、进度：见 [docs/电脑交接.md](docs/电脑交接.md)。
+
 ## 目录
 
 | 目录 | 是什么 | 原来在 meta-work 的 |
