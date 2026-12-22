@@ -176,6 +176,13 @@ final class RemoteControl: ObservableObject {
 
     private func present(action: String, target: String, receipt: [String: Any], cf: CloudFiles,
                          took: TimeInterval, via: String) async {
+        // 云台连着点（或者另一台手机也在点）时，桥接只做最新的一下，前面的回「有新的指令，这下没转」。
+        // 这不是出错：只记对方在线，不记「没成功」的事件，也不盖掉云台旁边显示的上一句
+        if action == "gimbal", (receipt["ok"] as? Bool) == false,
+           (receipt["text"] as? String)?.contains("有新的指令") == true {
+            DeviceStore.shared.markSeen(target)
+            return
+        }
         replies[target + "/" + action] = receipt
         var text = (receipt["text"] as? String) ?? ""
         text += String(format: "\n（%.1f 秒%@）", took, via)
