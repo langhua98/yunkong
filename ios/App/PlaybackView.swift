@@ -377,13 +377,18 @@ extension PlaybackView {
         await playSegment(s, offset: max(0, t.timeIntervalSince(s.at)))
     }
 
-    @MainActor fileprivate func playSegment(_ s: RecPiece, offset: TimeInterval) async {
+    @MainActor fileprivate func playSegment(_ piece: RecPiece, offset: TimeInterval) async {
         stopPlayer()
         selected = nil
         failed = ""
-        segPlaying = s
-        playhead = s.at.addingTimeInterval(offset)
+        segPlaying = piece
+        playhead = piece.at.addingTimeInterval(offset)
         guard !Demo.on else { return }
+        if piece.path.isEmpty {   // 手里的列表是之前拉的，可能已经传好了：重新问一次
+            await loadDay(rec.day.isEmpty ? RecDay.today : rec.day)
+            guard segPlaying?.id == piece.id else { return }   // 等的时候又点了别处
+        }
+        let s = rec.segments.first { $0.id == piece.id } ?? piece
         guard !s.path.isEmpty else {
             failed = s.live ? "这一段还在录，录完（最多 10 分钟）传上云盘就能看" : "这一段还在往云盘传，等一会儿再点"
             return

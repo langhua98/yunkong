@@ -277,7 +277,9 @@ struct DeviceDetailView: View {
         guard await control.send("cam_get", to: n, wait: 25),
               let st = control.reply("cam_get", from: n)?["state"] as? [String: Any] else { return }
         if let v = st["led"] as? Bool { cam.led = v }
-        if let v = st["brightness"] as? Int { cam.brightness = Double(v) }
+        // 亮度的字段名：桥接报的是哪个，改的时候就发哪个
+        cam.brightKey = st["brightness"] == nil && st["bright"] != nil ? "bright" : "brightness"
+        if let v = st[cam.brightKey] as? Int { cam.brightness = Double(v) }
         if let v = st["contrast"] as? Int { cam.contrast = Double(v) }
         if let v = st["night"] as? Bool { devices.setTorch(v, for: n) }
         if let v = st["flip"] as? Bool { cam.flip = v }
@@ -387,7 +389,7 @@ struct DeviceDetailView: View {
 
     @ViewBuilder private func cameraImage(_ d: Device) -> some View {
         Section {
-            slider("亮度", "sun.max.fill", $cam.brightness, key: "brightness", d.name)
+            slider("亮度", "sun.max.fill", $cam.brightness, key: cam.brightKey, d.name)
             slider("对比度", "circle.lefthalf.filled", $cam.contrast, key: "contrast", d.name)
         } header: {
             Text("画面")
@@ -505,6 +507,7 @@ struct CamSettings {
     var flip: Bool?                 // 门铃的翻转是开 / 关，能显示状态；监控的翻转只是切一下，读不到
     var hd: Bool?
     var brightness: Double = 50
+    var brightKey = "brightness"
     var contrast: Double = 50
     var loaded = false
     var busy: Set<String> = []
