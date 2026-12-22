@@ -534,11 +534,63 @@ struct CamSettings {
 
 // MARK: 画面下面的云台方向键（门铃）
 
-/// 点一下转一格：左右约 30°，上下约 15°，转完要两三秒；门铃要在推画面才转得动（设备页开着就在推）。
+/// 点一下转一小步的步子大小（记在手机上，门铃和大疆云台共用）
+enum GimbalStep: String, CaseIterable {
+    case small, medium, large
+    var title: String { switch self { case .small: return "小"; case .medium: return "中"; case .large: return "大" } }
+    /// 左右 / 上下各转多少度
+    var yaw: Double { switch self { case .small: return 5; case .medium: return 10; case .large: return 30 } }
+    var pitch: Double { switch self { case .small: return 5; case .medium: return 10; case .large: return 15 } }
+
+    static let key = "gimbal.step"
+}
+
+struct GimbalStepPicker: View {
+    @AppStorage(GimbalStep.key) private var step = GimbalStep.small
+    var body: some View {
+        Picker("每下转多少", selection: $step) {
+            ForEach(GimbalStep.allCases, id: \.self) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+    }
+}
+
+/// 点一下转一下，不点就停。对方是一条一条排队做的，所以上一下没转完时不能接着发（不然手停了它还在转）：
+/// 只留最后点的那一下，转完马上补上；等太久的就不要了。
+@MainActor
+final class GimbalJog: ObservableObject {
+    @Published private(set) var moving = false
+    private var next: (args: [String: Any], at: Date)?
+    private static let keep: TimeInterval = 3
+
+    func tap(_ args: [String: Any], on device: String) {
+        Haptics.tap()
+        if moving { next = (args, Date()); return }
+        moving = true
+        Task {
+            var now: [String: Any]? = args
+            while let a = now {
+                next = nil
+                let answered = await RemoteControl.shared.send("gimbal", to: device, wait: 10, extra: a)
+                now = nil
+                if answered, let n = next, Date().timeIntervalSince(n.at) < Self.keep { now = n.args }
+            }
+            next = nil
+            moving = false
+        }
+    }
+
+    /// 按了停、回中：没发出去的那一下不要了
+    func dropNext() { next = nil }
+}
+
+/// 点一下转一小步（默认左右、上下都约 5°，可以选中、大）；门铃要在推画面才转得动（设备页开着就在推）。
 /// 只给能转的显示：打开设备页时问一次桥接「云台状态」，门铃回 ok，普通监控回「不支持」，结果记在手机上。
 struct GimbalPad: View {
     let device: Device
     @ObservedObject private var control = RemoteControl.shared
+    @StateObject private var jog = GimbalJog()
+    @AppStorage(GimbalStep.key) private var step = GimbalStep.small
     private let key = 52.0
     @State private var confirmCheck = false
 
@@ -563,32 +615,33 @@ struct GimbalPad: View {
         }
     }
 
-    private var busy: Bool { control.isPending("gimbal", on: device.name) }
+    private var busy: Bool { jog.moving || control.isPending("gimbal", on: device.name) }
     private var hint: String {
-        if control.isPending("gimbal", on: device.name) { return "在转，要两三秒…（自检要久一点）" }
+        if busy { return "在转…（自检要久一点）" }
         if let t = control.reply("gimbal", from: device.name)?["text"] as? String, !t.isEmpty { return t }
-        return "点一下转一格：左右约 30°，上下约 15°。转到头就不动了。"
+        return "点一下转一下，不点就停。转到头就不动了。"
     }
 
     var body: some View {
         HStack(spacing: 18) {
             Grid(horizontalSpacing: 6, verticalSpacing: 6) {
-                GridRow { gap; pad("chevron.up", "抬头", ["pitch": 15]); gap }
+                GridRow { gap; pad("chevron.up", "抬头", ["pitch": step.pitch]); gap }
                 GridRow {
-                    pad("chevron.left", "左转", ["yaw": -30])
+                    pad("chevron.left", "左转", ["yaw": -step.yaw])
                     ZStack {
                         Circle().fill(Theme.fill)
                         if busy { ProgressView() } else { Image(systemName: "move.3d").foregroundStyle(Theme.faint) }
                     }
                     .frame(width: key, height: key)
-                    pad("chevron.right", "右转", ["yaw": 30])
+                    pad("chevron.right", "右转", ["yaw": step.yaw])
                 }
-                GridRow { gap; pad("chevron.down", "低头", ["pitch": -15]); gap }
+                GridRow { gap; pad("chevron.down", "低头", ["pitch": -step.pitch]); gap }
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("云台").font(.headline)
                 Text(hint).font(.footnote).foregroundStyle(Theme.muted)
                     .fixedSize(horizontal: false, vertical: true)
+                GimbalStepPicker()
                 Button { confirmCheck = true } label: { Label("自检", systemImage: "arrow.triangle.2.circlepath") }
                     .buttonStyle(.bordered).controlSize(.small)
                     .disabled(busy)
@@ -610,10 +663,9 @@ struct GimbalPad: View {
 
     private func pad(_ symbol: String, _ label: String, _ args: [String: Any]) -> some View {
         Button {
-            Haptics.tap()
             var a = args
             a["action"] = "turn"
-            Task { await control.send("gimbal", to: device.name, wait: 20, extra: a) }
+            jog.tap(a, on: device.name)
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 20, weight: .bold))
@@ -623,6 +675,7 @@ struct GimbalPad: View {
                 .contentShape(Circle())
         }
         .buttonStyle(PressStyle())
+        .disabled(busy && !jog.moving)   // 自检时先别转
         .accessibilityLabel(label)
     }
 }
@@ -632,7 +685,19 @@ struct GimbalPad: View {
 struct GimbalView: View {
     let device: Device
     @ObservedObject private var control = RemoteControl.shared
+    @StateObject private var jog = GimbalJog()
+    @AppStorage(GimbalStep.key) private var step = GimbalStep.small
     @Environment(\.dismiss) private var dismiss
+
+    /// 小步用「按速度转一会儿」（move）：到时间就停，不像 turn 要等姿态对准好几秒
+    private static let speed = 20.0
+    private func nudge(yaw: Double = 0, pitch: Double = 0) -> [String: Any] {
+        let deg = max(abs(yaw), abs(pitch))
+        return ["action": "move", "yaw": yaw / deg * Self.speed, "pitch": pitch / deg * Self.speed,
+                "ms": Int(deg / Self.speed * 1000)]
+    }
+    /// 在做连接、回中这些：先别转（停一直能按）
+    private var blocked: Bool { !jog.moving && control.isPending("gimbal", on: device.name) }
 
     var body: some View {
         NavigationStack {
@@ -640,10 +705,10 @@ struct GimbalView: View {
                 ZStack {
                     Circle().fill(Theme.card)
                     Circle().stroke(Theme.fill, lineWidth: 1)
-                    pad("chevron.up", "抬头 15°", ["action": "turn", "pitch": 15]).offset(y: -88)
-                    pad("chevron.down", "低头 15°", ["action": "turn", "pitch": -15]).offset(y: 88)
-                    pad("chevron.left", "左转 30°", ["action": "turn", "yaw": -30]).offset(x: -88)
-                    pad("chevron.right", "右转 30°", ["action": "turn", "yaw": 30]).offset(x: 88)
+                    pad("chevron.up", "抬头", nudge(pitch: step.pitch)).offset(y: -88)
+                    pad("chevron.down", "低头", nudge(pitch: -step.pitch)).offset(y: 88)
+                    pad("chevron.left", "左转", nudge(yaw: -step.yaw)).offset(x: -88)
+                    pad("chevron.right", "右转", nudge(yaw: step.yaw)).offset(x: 88)
                     Button { send(["action": "center"]) } label: {
                         Text("回中").font(.headline).foregroundStyle(.white)
                             .frame(width: 84, height: 84)
@@ -653,6 +718,8 @@ struct GimbalView: View {
                 }
                 .frame(width: 260, height: 260)
 
+                GimbalStepPicker().frame(maxWidth: 260)
+
                 HStack(spacing: 12) {
                     Button { send(["action": "connect"], wait: 30) } label: { Label("连接", systemImage: "link").frame(maxWidth: .infinity) }
                     Button { send(["action": "status"]) } label: { Label("状态", systemImage: "info.circle").frame(maxWidth: .infinity) }
@@ -660,8 +727,8 @@ struct GimbalView: View {
                 }
                 .buttonStyle(.bordered).controlSize(.large)
 
-                if control.isPending("gimbal", on: device.name) {
-                    HStack(spacing: 8) { ProgressView(); Text("在转，闭环转动要几秒").foregroundStyle(Theme.muted) }
+                if jog.moving || control.isPending("gimbal", on: device.name) {
+                    HStack(spacing: 8) { ProgressView(); Text(jog.moving ? "在转…" : "在做，要几秒…").foregroundStyle(Theme.muted) }
                         .font(.footnote)
                 }
                 Spacer()
@@ -677,16 +744,18 @@ struct GimbalView: View {
     }
 
     private func pad(_ symbol: String, _ label: String, _ args: [String: Any]) -> some View {
-        Button { send(args) } label: {
+        Button { jog.tap(args, on: device.name) } label: {
             Image(systemName: symbol).font(.system(size: 24, weight: .bold))
                 .foregroundStyle(Theme.accent)
                 .frame(width: 60, height: 60).contentShape(Rectangle())
         }
         .buttonStyle(PressStyle())
+        .disabled(blocked)
         .accessibilityLabel(label)
     }
 
     private func send(_ args: [String: Any], wait: TimeInterval = 40) {
+        jog.dropNext()
         Haptics.tap()
         Task { await control.send("gimbal", to: device.name, wait: wait, extra: args) }
     }

@@ -42,8 +42,10 @@ App 照旧用 `RemoteControl.send(action, to: "前门", ...)`，桥接回 `{ok, 
 | `rec_get` / `rec_set` | `rec_set` 可带 `continuous`（全天录像开关）、`motion`、`sens`、`pre`、`post` | 回 `settings` + `status`；`status` 多两个字段：`allday_on`、`why_not`（没在录的原因，比如「门铃没插电」）。`rec_set` 回的 `text` 直接给人看 |
 | `talk` | `{"on": true, "room": "<房间名>"}` / `{"on": false}` | 对讲：手机说话 → 门铃喇叭。见下面「对讲」 |
 | `gimbal` | `{"action": "selfcheck"}` | 云台自检：整圈转一下再停，门铃醒着才能做 |
-| `gimbal` | 同 `claude/doorbell-gimbal` 现在的写法 | 云台上下左右 |
+| `gimbal` | `{"action": "turn", "yaw": 度}` 或 `{"action": "turn", "pitch": 度}`（右、上为正） | 云台上下左右。0.3.9 起点一下默认只发 5°（可选中 10°、大 30°/15°），上一下回执没到不发下一下 |
 | `info` | 无 | 设备信息文字 |
+
+> **云台待核对（桥接代码不在本仓库，0.3.9 没能验证）**：`turn` 要按收到的度数转，5° 就只转 5° 左右，不能取整成固定的一大格；电机一停马上回执，不要另外固定等两三秒（App 等到回执才发下一下，回得慢就显得延迟高）。
 
 桥接收到后会给门铃发本地设置命令并**等门铃回执**，门铃自己存档（叫醒后仍记得）；门铃睡着时设置先在桥接排队，**下次叫醒自动补发**，回的 `text` 里会说「存好了，下次…生效」。一条 `cam_set` 可以一次带多个键。
 
