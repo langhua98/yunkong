@@ -418,6 +418,7 @@ const devices = {
   /** 在线状态按最近一次回应算（被控端没有心跳，问了才知道） */
   presence(name) {
     const s = this.st(name);
+    if (hub.players[name] && hub.players[name].hasFrame) return { id: "online", label: "在线", color: "green" };   // 正在出画面
     if (s.miss && s.miss > (s.seen || 0)) return { id: "noAnswer", label: "没回应", color: "orange" };
     if (!s.seen) return { id: "unknown", label: "未检查", color: "gray" };
     if (Date.now() - s.seen < 300000) return { id: "online", label: "在线", color: "green" };

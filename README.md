@@ -37,7 +37,7 @@
 | `ios/project.yml` | XcodeGen 工程配置 | 新写的 |
 | `scripts/遥控/` | 电脑上发指令的脚本 `遥控.py`，加本地链路测试（假云盘、假被控端、假 ntfy） | `scripts/遥控/` |
 | `scripts/upload_package.py` | 把编好的安装包传到小橘云盘「软件包」，建直链 | `scripts/upload_package.py` |
-| `web/` | 网页版云控，加给 xiaoju-cloud 的直播通道补丁（见 `web/README.md`） | `web/yunkong/` |
+| `web/` | 网页版云控（功能和 App 一样），加给 xiaoju-cloud 的直播通道补丁（见 `web/README.md`） | `web/yunkong/` |
 
 0.2 起 `ios/Remote/` 和 `Theme.swift` 已经和小橘推送**分开了**（旧的云控页面删了，`RemoteControl` 改成记事件、记设备状态），那边再改**不能直接覆盖**过来，要手动合。`RemoteVideo.swift`、`RemoteAV.swift`、`RemoteMonitor.swift`、`RemoteBackup.swift`、`CloudFiles.swift` 改动很小，合起来不难。
 

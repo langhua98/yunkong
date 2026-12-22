@@ -589,9 +589,13 @@ const talk = {
     this.set("connecting", "正在接通门铃…");
     try {
       if (!navigator.mediaDevices) throw new Error("这个浏览器用不了麦克风（要用 https 打开）");
+      const had = await micGranted();
       try { this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); }
       catch (e) { throw new Error(e.name === "NotAllowedError" ? "没有麦克风权限：在浏览器的网站设置里允许麦克风" : "麦克风打不开：" + e.message); }
-      if (!this.want) return this.finish("可以了，再按住说话");   // 第一次弹权限框时手已经松开了
+      // 第一次会弹权限框，这时手早就松开了，有的浏览器还不报松手：不接着说，免得没按着也在传声音
+      const first = !this.granted && !had;
+      this.granted = true;
+      if (!this.want || first) return this.finish("可以了，再按住说话");
       const room = "talk-" + [...crypto.getRandomValues(new Uint8Array(4))].map(b => b.toString(16).padStart(2, "0")).join("");
       const u = new URL(cfg.base.replace(/^http/, "ws") + "/api/agent/v1/stream");
       u.searchParams.set("room", room); u.searchParams.set("role", "pub");
@@ -647,6 +651,10 @@ const talk = {
     this.set("idle", note); bus.emit("talkLevel");
   },
 };
+async function micGranted() {
+  try { return (await navigator.permissions.query({ name: "microphone" })).state === "granted"; } catch { return false; }
+}
+window.addEventListener("blur", () => talk.stop());
 function talkPacket(pcm, ms) {
   const b = new ArrayBuffer(10 + pcm.length * 2), v = new DataView(b);
   v.setUint8(0, 2); v.setUint8(1, 3); v.setBigUint64(2, BigInt(ms));
