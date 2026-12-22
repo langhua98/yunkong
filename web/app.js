@@ -231,6 +231,7 @@ const control = {
 
   isPending(action) { return this.pending.some(p => p.action === action); },
 
+  /** 收到回执就返回回执，没收到、取消了返回 undefined */
   async send(action, extra = {}, wait = 90) {
     const dev = cfg.target;
     if (!dev) return this.log("先选要控制的设备");
@@ -268,8 +269,8 @@ const control = {
         const r = await Backup.wait(backup, id, sent, sent + (wait + Backup.extraWait) * 1000,
           () => { p.received = true; render.pending(); }, alive);
         if (!alive()) return;
-        if (r) await this.present(action, r, Date.now() - sent, "，走的备用通道");
-        else this.log(`${label(action)}：备用通道等不到回执。手机可能没开待命、没联网，或者还没升级到 0.31。`);
+        if (r) { await this.present(action, r, Date.now() - sent, "，走的备用通道"); return r; }
+        this.log(`${label(action)}：备用通道等不到回执。手机可能没开待命、没联网，或者还没升级到 0.31。`);
         return;
       }
       let deadline = sent + wait * 1000;
@@ -292,7 +293,7 @@ const control = {
         }
         if (!alive()) return;
         const r = got.find(x => x.pending !== true);
-        if (r) return await this.present(action, r, Date.now() - sent, viaRelay ? "" : "，走的文件信箱");
+        if (r) { await this.present(action, r, Date.now() - sent, viaRelay ? "" : "，走的文件信箱"); return r; }
         if (got.length && !p.received) {
           p.received = true; render.pending();
           deadline = Math.max(deadline, Date.now() + Math.max(wait, 120) * 1000);
@@ -314,6 +315,7 @@ const control = {
   },
 
   async present(action, r, tookMs, via) {
+    if (gimbal.superseded(action, r)) return;
     const text = (r.text || "") + `\n（${(tookMs / 1000).toFixed(1)} 秒${via}）`;
     const files = [];
     for (const f of r.files || []) {
@@ -339,6 +341,73 @@ const control = {
   },
 };
 
+// ───────────────────────── 云台 ─────────────────────────
+
+/** 点一下转一小步，不点就停（和 App 0.3.9 一样）。对方是一条一条排队做的，上一下没转完就不接着发，
+    只留最后点的那一下，转完马上补上；等太久的就不要了。 */
+const gimbal = {
+  STEPS: { small: [5, 5], medium: [10, 10], large: [30, 15] },   // [左右, 上下] 度
+  SPEED: 20,      // 大疆：按 20°/s 转一小会儿
+  KEEP: 3000,
+  moving: false, waiting: 0, next: null, note: "",
+
+  get step() { const v = store.get("yk.gimbalStep"); return this.STEPS[v] ? v : "small"; },
+
+  /** 桥接只做最新的一下，前面的回「有新的指令，这下没转」：不是出错，不用显示 */
+  superseded: (action, r) => action === "gimbal" && r.ok === false && String(r.text || "").includes("有新的指令"),
+
+  /** 大疆（iPhone 被控端）的回执里带 gimbal 状态，门铃没有。记住哪台是大疆 */
+  learn(dev, r) { if (r && r.gimbal && "phase" in r.gimbal) store.set("yk.gimbalOM." + dev, "1"); },
+
+  /** 门铃按度数转（turn）；大疆用「按速度转一会儿」（move），turn 要对准好几秒 */
+  command(dev, x, y) {
+    const [yaw, pitch] = this.STEPS[this.step];
+    if (store.get("yk.gimbalOM." + dev) !== "1") return x ? { action: "turn", yaw: x * yaw } : { action: "turn", pitch: y * pitch };
+    const ms = (x ? yaw : pitch) / this.SPEED * 1000;
+    return { action: "move", yaw: x * this.SPEED, pitch: y * this.SPEED, ms };
+  },
+
+  async tap(x, y) {
+    if (this.waiting) return;   // 在回中、连接
+    if (this.moving) { this.next = { x, y, dev: cfg.target, at: Date.now() }; return; }
+    this.moving = true; this.render();
+    try {
+      let now = { x, y, dev: cfg.target };
+      while (now) {
+        this.next = null;
+        const r = await this.send(this.command(now.dev, now.x, now.y), 10);
+        const n = this.next;
+        now = r && n && n.dev === cfg.target && Date.now() - n.at < this.KEEP ? n : null;
+      }
+    } finally { this.next = null; this.moving = false; this.render(); }
+  },
+
+  /** 回中、连接、状态、停 */
+  async run(action) {
+    this.next = null;
+    this.waiting++; this.render();
+    try { await this.send({ action }, action === "connect" ? 30 : 40); }
+    finally { this.waiting--; this.render(); }
+  },
+
+  async send(cmd, wait) {
+    const dev = cfg.target;
+    const r = await control.send("gimbal", cmd, wait);
+    if (dev !== cfg.target) return r;
+    this.learn(dev, r);
+    if (!r) this.note = "没收到回执，看「指令」页里的记录。";
+    else if (!this.superseded("gimbal", r)) this.note = r.text || "";
+    return r;
+  },
+
+  render() {
+    $("#g-busy").classList.toggle("spinner", this.moving || this.waiting > 0);
+    $$("#g-step button").forEach(b => b.classList.toggle("on", b.dataset.v === this.step));
+    $("#g-note").textContent = this.moving ? "在转…" : this.waiting ? "在做，要几秒…"
+      : this.note || "点一下转一下，不点就停。门铃要正在看画面才转得动。";
+  },
+};
+
 function mimeOf(name) {
   const ext = name.toLowerCase().split(".").pop();
   return { jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", heic: "image/heic", m4a: "audio/mp4", aac: "audio/aac",
@@ -354,7 +423,7 @@ function fileEntry(name, blob) {
 
 // ───────────────────────── 界面：设置、设备、指令 ─────────────────────────
 
-const DEVICES = ["A", "B", "C", "D"];
+const DEVICES = ["A", "B", "C", "D", "前门"];
 let customDev = false;
 
 function openSettings(show = true) {
@@ -1342,6 +1411,7 @@ function setSeg(name, v) { $$(`.seg[data-bind="${name}"] button`).forEach(b => b
 
 function onTargetChange() {
   if (video.running) video.stop();
+  gimbal.next = null; gimbal.note = ""; gimbal.render();
   monitor.use(cfg.target);
   if (currentTab === "monitor" && cfg.target && !monitor.loaded) loadMonitor();
 }
@@ -1387,10 +1457,12 @@ function bind() {
   });
   $("[data-cmd=update-check]").onclick = () => control.send("update", { check: true }, 60);
   $("[data-cmd=bench]").onclick = () => control.send("bench", {}, 180);
-  $$("[data-gimbal]").forEach(b => b.onclick = () => {
-    const a = JSON.parse(b.dataset.gimbal);
-    control.send("gimbal", a, a.action === "connect" ? 30 : 40);
-  });
+
+  // 云台
+  $$("[data-jog]").forEach(b => b.onclick = () => { const [x, y] = b.dataset.jog.split(",").map(Number); gimbal.tap(x, y); });
+  $$("[data-gimbal]").forEach(b => b.onclick = () => gimbal.run(b.dataset.gimbal));
+  $$("#g-step button").forEach(b => b.onclick = () => { store.set("yk.gimbalStep", b.dataset.v); gimbal.render(); });
+  gimbal.render();
 
   // 实时画面
   $("#v-start").onclick = () => video.running ? video.stop() : video.start();
