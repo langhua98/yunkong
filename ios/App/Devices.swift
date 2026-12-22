@@ -60,6 +60,11 @@ enum DeviceKind: String, Codable, CaseIterable, Identifiable {
     var hasMotion: Bool { self == .android }
     var hasGimbal: Bool { self == .iphone }
 
+    /// 设备.json 里写的类型。门铃桥接写的是 doorbell，在 App 里按监控算（有哪些按钮看 cam_get 的 features）
+    init?(file kind: String) {
+        if kind == "doorbell" { self = .camera } else { self.init(rawValue: kind) }
+    }
+
     /// 按名字猜类型：法莉娅是 A～D
     static func guess(_ name: String) -> DeviceKind {
         if ["A", "B", "C", "D"].contains(name.uppercased()) { return .android }
@@ -252,7 +257,7 @@ final class DeviceStore: ObservableObject {
                 var alias = ""
                 if let d = try? await cf.readData("/小橘推送/遥控/\(f.name)/设备.json"),
                    let o = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] {
-                    if let k = o["kind"] as? String, let v = DeviceKind(rawValue: k) { kind = v }
+                    if let k = o["kind"] as? String, let v = DeviceKind(file: k) { kind = v }
                     if let t = o["title"] as? String, t != f.name { alias = t }
                 }
                 add(Device(name: f.name, alias: alias, kind: kind))

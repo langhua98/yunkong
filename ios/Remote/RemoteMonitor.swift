@@ -219,7 +219,22 @@ final class RemoteMonitor: ObservableObject {
         var extra: [String: Any] = ["limit": 30]
         if more, let last = events.last { extra["before"] = last.name }
         guard let r = await call("events", extra), let list = r["events"] as? [[String: Any]] else { return }
-        let got = list.map { o -> MonitorEvent in
+        let got = Self.parse(list)
+        events = more ? events + got : got
+        moreEvents = (r["more"] as? Bool) ?? (got.count >= 30)
+        if !more { note = "" }
+    }
+
+    /// 重新拉最新一页，找同一段（看它传上云盘没有），顺便更新列表里的这一条
+    private func latest(_ e: MonitorEvent) async -> MonitorEvent? {
+        guard let r = await call("events", ["limit": 30]), let list = r["events"] as? [[String: Any]],
+              let new = Self.parse(list).first(where: { $0.name == e.name }) else { return nil }
+        if let i = events.firstIndex(where: { $0.name == e.name }) { events[i] = new }
+        return new
+    }
+
+    private static func parse(_ list: [[String: Any]]) -> [MonitorEvent] {
+        list.map { o -> MonitorEvent in
             let thumb = (o["thumb"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { UIImage(data: $0) }
             let at = Date(timeIntervalSince1970: ((o["at"] as? NSNumber)?.doubleValue ?? 0) / 1000)
             return MonitorEvent(name: (o["name"] as? String) ?? "", at: at, dur: (o["dur"] as? Int) ?? 0,
@@ -227,9 +242,6 @@ final class RemoteMonitor: ObservableObject {
                                 uploaded: (o["uploaded"] as? String) ?? "", size: (o["size"] as? Int) ?? 0,
                                 labels: (o["labels"] as? String) ?? "", sound: (o["sound"] as? Bool) ?? false, thumb: thumb)
         }
-        events = more ? events + got : got
-        moreEvents = (r["more"] as? Bool) ?? (got.count >= 30)
-        if !more { note = "" }
     }
 
     /// 点开一段：备份过的视频有中转就直接返回中转地址（边下边放，不用等整段下完），
@@ -281,7 +293,19 @@ final class RemoteMonitor: ObservableObject {
             note = e.size > (5 << 20) ? "\(what)比较大，对方先传到云盘再给你，要等一会儿…" : "取\(what)…"
         }
         guard let r = await call("event_get", ["name": e.name], wait: 180) else { return nil }
-        guard (r["ok"] as? Bool) != false else { note = (r["text"] as? String) ?? "取不到"; return nil }
+        guard (r["ok"] as? Bool) != false else {
+            let why = (r["text"] as? String) ?? "取不到"
+            // 列表是之前拉的，这段可能刚传好：再问一次列表，有云盘路径了就从云盘放
+            if e.uploaded.isEmpty, let new = await latest(e) {
+                if !new.uploaded.isEmpty { return await open(new) }
+                if DeviceStore.shared.device(target)?.kind == .camera {
+                    note = "这段还没传上云盘，过一两分钟再点" + (why.contains("能用的") ? "" : "\n\(why)")
+                    return nil
+                }
+            }
+            note = why
+            return nil
+        }
         var data: Data?
         for entry in (r["files"] as? [Any]) ?? [] where data == nil {
             if let o = entry as? [String: Any], let b64 = o["data"] as? String { data = Data(base64Encoded: b64) }
