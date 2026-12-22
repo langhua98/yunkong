@@ -113,7 +113,7 @@ private struct Lip: View {
                 else if let t = vw.event?.thumb, vw.player == nil { Picture(t) }
                 else { Theme.deep }
             }
-            .aspectRatio(16 / 9, contentMode: .fit)
+            .aspectRatio(16 / 9, contentMode: .fill)   // 宽度撑满，只露出最上面一条
             .scaleEffect(y: -1)
             .frame(height: 30, alignment: .top).clipped()
             UnevenRoundedRectangle(topLeadingRadius: 26, topTrailingRadius: 26, style: .continuous).fill(Theme.sheet)
@@ -172,7 +172,7 @@ private struct Stage: View {
             if !vw.note.isEmpty { Pill(text: vw.note) }
         } else {
             Theme.deep
-            if let t = vw.event?.thumb { Picture(t, fit: true) }
+            if let t = vw.event?.thumb ?? (Demo.on ? Demo.liveFrame(vw.device) : nil) { Picture(t, fit: true) }
             if !Demo.on || !vw.fail.isEmpty {
                 StageNote(text: vw.fail.isEmpty ? (!vw.note.isEmpty ? vw.note : vw.m.note.isEmpty ? "正在取录像…" : vw.m.note) : vw.fail,
                           busy: vw.fail.isEmpty, light: vw.event?.thumb != nil)

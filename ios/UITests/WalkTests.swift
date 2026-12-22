@@ -2,10 +2,11 @@ import XCTest
 
 // 自动点一遍（演示模式，假设备、假录像）：首页 → 看录像 → 回到现在 → 拖时间条 → 转镜头 → 设置 → 全屏 → 动态。
 // 看的是「点了以后页面对不对」，好不好看由截图管（scripts/screens.sh）。
+@MainActor
 final class WalkTests: XCTestCase {
     private var app: XCUIApplication!
 
-    override func setUp() {
+    override func setUp() async throws {
         continueAfterFailure = false
         app = XCUIApplication()
         app.launchArguments = ["-demo", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]

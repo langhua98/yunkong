@@ -123,7 +123,9 @@ final class RemoteMonitor: ObservableObject {
     }
 
     /// 打开 / 关闭 / 改设置：把这边的设置全发过去。
-    func save(turnOn: Bool? = nil, soundOn: Bool? = nil) async {
+    /// 返回对方存没存上
+    @discardableResult
+    func save(turnOn: Bool? = nil, soundOn: Bool? = nil) async -> Bool {
         inflight += 1; defer { inflight -= 1 }
         var cmd: [String: Any] = [
             "sensitivity": Int(sensitivity), "pre": pre, "post": post, "notify": notify, "people": people, "cooldown": cooldown,
@@ -135,8 +137,9 @@ final class RemoteMonitor: ObservableObject {
         cmd["sound"] = soundOn ?? sound
         cmd["sound_sens"] = Int(soundSens); cmd["sound_pre"] = soundPre; cmd["sound_post"] = soundPost
         cmd["sound_notify"] = soundNotify
-        guard let r = await call("monitor", cmd) else { return }
+        guard let r = await call("monitor", cmd) else { return false }
         take(r)
+        return (r["ok"] as? Bool) != false
     }
 
     private func take(_ r: [String: Any]) {

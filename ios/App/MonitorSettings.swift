@@ -35,11 +35,11 @@ struct MonitorSettings: View {
     }
 
     private func set<T>(_ kp: ReferenceWritableKeyPath<RemoteMonitor, T>, _ v: T) { m[keyPath: kp] = v; dirty = true }
-    private func save() { Task { await m.save(); if m.note.isEmpty || !m.note.contains("没") { dirty = false } } }
+    private func save() { Task { if await m.save() { dirty = false } } }
 
     private var motion: some View {
         SetGroup(title: "有动静", help: "那台手机自己看着：有动静就录（前几秒也在里面），先存在手机上，再慢慢传到云盘，同时发 Telegram 提醒。还会认出是人、猫、狗还是车。那台手机要一直插着电。") {
-            SwitchRow(title: "有动静就录", on: m.on, disabled: !m.loaded) { await m.save(turnOn: $0) }
+            SwitchRow(title: "有动静就录", on: m.on, disabled: !m.loaded) { _ = await m.save(turnOn: $0) }
             let lines = [m.statusLine, m.engineLine, m.telegram, m.backup].filter { !$0.isEmpty }
             if !lines.isEmpty { NoteRow(text: lines.joined(separator: "\n")) }
             if !m.note.isEmpty { NoteRow(text: m.note, color: Theme.accent) }
@@ -82,7 +82,7 @@ struct MonitorSettings: View {
     private var sound: some View {
         SetGroup(title: "有声音", help: "平时只听不录，只算音量；有声音才录一段（只录声音，不开相机），录好的在「动态」里也能看到。冰箱、风扇这种一直响的声音，响一会儿就不算了。麦克风一直开着比较费电，那台手机要一直插着电。") {
             SwitchRow(title: "有声音就录", sub: m.loaded && !m.hasSound ? "那台手机的小橘遥控要更新到安卓 0.41 以上才有。" : "",
-                      on: m.sound, disabled: !m.loaded || !m.hasSound) { await m.save(soundOn: $0) }
+                      on: m.sound, disabled: !m.loaded || !m.hasSound) { _ = await m.save(soundOn: $0) }
             if !m.soundLine.isEmpty { NoteRow(text: m.soundLine) }
             if m.hasSound {
                 SliderRow(title: "灵敏度", value: m.soundSens, range: 1...100, step: 1) { set(\.soundSens, $0) }

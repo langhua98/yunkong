@@ -167,6 +167,7 @@ struct EventDetailView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
         }
+        .toastHost(bottom: 24)
         .presentationDetents(img == nil ? [.medium, .large] : [.large])
     }
 

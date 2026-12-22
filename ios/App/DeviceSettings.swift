@@ -56,7 +56,7 @@ struct DeviceSettings: View {
         } message: { Text("只是从这个 App 里删掉，那台设备上什么都不会变。") }
         .confirmationDialog("检查镜头转动？", isPresented: $checking, titleVisibility: .visible) {
             Button("开始") { selfcheck() }
-        } message: { Text("门铃会自己上下左右转一圈，大约 1 分钟，这会儿先别按方向键。") }
+        } message: { Text("门铃会自己上下左右转一圈，大约 20 秒，转完不会回到原来的位置，要用方向键转回来。") }
         .onAppear { if Demo.screen == "recset" { recording = true } }
     }
 
@@ -92,7 +92,7 @@ struct DeviceSettings: View {
             }
         }
         if cams.canTurn(device) {
-            SetGroup(title: "转镜头", help: "检查时门铃会自己上下左右转一圈，大约 1 分钟，这会儿先别按方向键。") {
+            SetGroup(title: "转镜头", help: "检查时门铃会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。") {
                 Row { Text("一下转多少"); Spacer(minLength: 8); GimbalStepPicker() }
                 GoRow(title: "检查镜头转动", busy: control.isPending("gimbal", on: n)) { checking = true }
             }
