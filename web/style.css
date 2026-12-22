@@ -184,8 +184,8 @@ input[type=radio] { width: 20px; height: 20px; accent-color: var(--blue); margin
 /* ── 设备页 ── */
 .col-a > *, .col-b > * { margin-top: 14px; } .col-a > :first-child, .col-b > :first-child { margin-top: 0; }
 .col-b .sec:first-child { margin-top: 14px; }
-@media (min-width: 900px) {
-  .cols { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(320px, 1fr); gap: 24px; align-items: start; }
+@media (min-width: 900px), (min-width: 640px) and (max-height: 480px) {   /* 宽屏、横过来的手机：左画面右控制 */
+  .cols { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(300px, 1fr); gap: 24px; align-items: start; }
   .cols > .col-a { position: sticky; top: 66px; } .cols > div.col-a:not(:has(.stage)) { position: static; }
   .col-b .sec:first-child { margin-top: 0; }
 }
