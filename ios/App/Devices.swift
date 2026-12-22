@@ -62,7 +62,7 @@ enum DeviceKind: String, Codable, CaseIterable, Identifiable {
 
     /// 设备.json 里写的类型。门铃桥接写的是 doorbell，在 App 里按监控算（有哪些按钮看 cam_get 的 features）
     init?(file kind: String) {
-        if kind == "doorbell" { self = .camera } else { self.init(rawValue: kind) }
+        self.init(rawValue: kind == "doorbell" ? "camera" : kind)
     }
 
     /// 按名字猜类型：法莉娅是 A～D
