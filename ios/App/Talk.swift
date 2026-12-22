@@ -31,12 +31,13 @@ final class TalkController: ObservableObject {
     /// 按下
     func start(_ device: Device) {
         guard phase == .idle else { return }
+        guard !Demo.on else { phase = .talking; level = 0.5; return }
         gen += 1
         let g = gen
         target = device.name
         wantStop = false
         phase = .connecting
-        note = "正在接通门铃…"
+        note = ""
         Task { await self.begin(device, g) }
     }
 
@@ -45,6 +46,7 @@ final class TalkController: ObservableObject {
         wantStop = true
         // 还在接通：等接通的那一步自己收尾（见 begin）
         guard phase == .talking else { return }
+        guard !Demo.on else { phase = .idle; level = 0; return }
         phase = .stopping
         Task { await self.end(gen) }
     }
@@ -59,7 +61,7 @@ final class TalkController: ObservableObject {
         }
         if wantStop {   // 第一次弹权限框时手已经松开了
             phase = .idle
-            note = "可以了，再按住说话"
+            Toast.shared.show("可以了，再按住说话")
             return
         }
         // 推流口
@@ -82,7 +84,7 @@ final class TalkController: ObservableObject {
         let r = rc.reply("talk", from: device.name)
         guard got, (r?["ok"] as? Bool) ?? true else {
             ws.cancel(with: .goingAway, reason: nil); socket = nil
-            fail((r?["text"] as? String).map { "对讲没接通：" + $0 } ?? "对讲没接通：家里电脑没回答")
+            fail((r?["text"] as? String).map { "对讲没接通：" + $0 } ?? "对讲没接通：家里电脑没回话")
             return
         }
         if wantStop {   // 接通前就松手了
@@ -109,7 +111,6 @@ final class TalkController: ObservableObject {
             return
         }
         phase = .talking
-        note = "正在说话，松手结束"
     }
 
     /// 录音：麦克风 → 16 kHz 16 位单声道 → 20 ms 一包发出去。录音回调在音频线程上跑，所以这里不挂在主线程上。
@@ -157,7 +158,6 @@ final class TalkController: ObservableObject {
         if soundWasOn { _ = LiveHub.shared.video(target).setSound(true); soundWasOn = false }
         guard g == gen else { return }
         phase = .idle
-        if note.hasPrefix("正在") { note = "" }
     }
 
     private func sendOff() async {
@@ -167,6 +167,7 @@ final class TalkController: ObservableObject {
 
     private func fail(_ s: String) {
         note = s
+        Toast.shared.show(s)
         phase = .idle
         Haptics.error()
     }
@@ -208,52 +209,61 @@ private final class TalkPacker: @unchecked Sendable {
     }
 }
 
-/// 「按住说话」按钮（前门门铃，看着画面时）
+/// 按住说话：手指按着的时候算「在按」，松开、被别的手势打断都算松手（不会卡住一直在说）
+struct HoldToTalk: ViewModifier {
+    let device: Device
+    @GestureState private var down = false
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        content
+            .scaleEffect(down ? 0.97 : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: down)
+            .gesture(DragGesture(minimumDistance: 0).updating($down) { _, s, _ in s = true })
+            .onChange(of: down) {
+                if down { Haptics.medium(); TalkController.shared.start(device) } else { TalkController.shared.stop() }
+            }
+            .onChange(of: phase) { if phase != .active { TalkController.shared.stop() } }
+            .onDisappear { TalkController.shared.stop() }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("按住说话")
+            .accessibilityAddTraits(.isButton)
+            // 旁白模式没法按住：点一下开始，再点一下结束
+            .accessibilityAction { TalkController.shared.phase == .idle ? TalkController.shared.start(device) : TalkController.shared.stop() }
+    }
+}
+
+extension TalkController {
+    var title: String {
+        switch phase {
+        case .idle: "按住说话"
+        case .connecting: "正在接通…"
+        case .talking: "松手结束"
+        case .stopping: "说完了"
+        }
+    }
+}
+
+/// 设备页上那个长的「按住说话」
 struct TalkButton: View {
     let device: Device
     @ObservedObject private var talk = TalkController.shared
-    @State private var pressed = false
+    init(device: Device) { self.device = device }
 
     var body: some View {
-        HStack(spacing: 14) {
-            ZStack {
-                Circle().fill(pressed || talk.phase == .talking ? Theme.accent : Theme.raised)
-                    .scaleEffect(1 + CGFloat(talk.level) * 0.18)
-                    .animation(.easeOut(duration: 0.1), value: talk.level)
-                if talk.phase == .connecting || talk.phase == .stopping {
-                    ProgressView().tint(pressed ? .white : Theme.accent)
-                } else {
-                    Image(systemName: talk.phase == .talking ? "waveform" : "mic.fill")
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundStyle(pressed || talk.phase == .talking ? .white : Theme.accent)
-                }
-            }
-            .frame(width: 60, height: 60)
-            .contentShape(Circle())
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard !pressed else { return }
-                        pressed = true
-                        Haptics.tap()
-                        talk.start(device)
-                    }
-                    .onEnded { _ in
-                        pressed = false
-                        talk.stop()
-                    }
-            )
-            .accessibilityLabel("按住说话")
-            .accessibilityAddTraits(.isButton)
-            VStack(alignment: .leading, spacing: 4) {
-                Text("按住说话").font(.headline)
-                Text(talk.note.isEmpty ? "按住对着手机说，门铃喇叭会放出来，松手结束。延迟大约半秒。" : talk.note)
-                    .font(.footnote).foregroundStyle(Theme.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 8) {
+            if talk.phase == .connecting || talk.phase == .stopping { ProgressView().tint(.white) }
+            else { Image(systemName: talk.phase == .talking ? "waveform" : "mic.fill").font(.system(size: 20, weight: .semibold)) }
+            Text(talk.title).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
         }
-        .padding(.vertical, 6)
-        .onDisappear { if pressed { pressed = false }; talk.stop() }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 60)
+        .background {
+            Capsule().fill(Theme.fill)
+            Capsule().fill(Color.white.opacity(0.22)).scaleEffect(x: CGFloat(talk.level), anchor: .center).clipShape(Capsule())
+        }
+        .contentShape(Capsule())
+        .modifier(HoldToTalk(device: device))
     }
 }

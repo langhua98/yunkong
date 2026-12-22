@@ -1,14 +1,16 @@
 import SwiftUI
 
-// 小橘云控：单独的 iPhone 云控 App，照苹果的设计规范做成监控控制台。
-// 下面三个标签：控制台（每台设备一张卡片）、事件（所有指令和回执）、设置。
-// 设备页、实时画面从控制台点进去（实时画面全屏盖住标签栏）。
+// 小橘云控：单独的 iPhone 云控 App。
+// 下面三个标签：家里（刚才谁来过、现在的画面）、动态（每一台的谁来过、哪儿有动静）、设置。
+// 点设备、点某一次，都进设备页（App/DevicePage.swift）；全屏盖住标签栏。
 @main
 struct YunkongApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = Store.shared
     @StateObject private var devices = DeviceStore.shared
     @StateObject private var events = EventStore.shared
+
+    init() { Demo.setClock(); Demo.setDefaults() }   // 只在演示模式里有用
 
     var body: some Scene {
         WindowGroup {
@@ -21,41 +23,48 @@ struct YunkongApp: App {
     }
 }
 
-enum AppTab: Hashable { case console, events, settings }
+enum AppTab: Hashable { case home, feed, settings }
 
-/// 控制台里往下点：设备页、回放页
 enum Route: Hashable {
-    case device(String)
-    case playback(String)
+    /// at：打开就放这一段；nil = 看现在
+    case device(String, at: String? = nil)
+    case deviceSet(String)
+    /// 门铃只看哪些地方
+    case zones(String)
+    /// 安卓的「有人来就录」
+    case monitor(String)
+    /// 只看一台的动态
+    case feed(String)
+    /// 最近做过的，"" = 每一台的
+    case events(String)
 }
 
 struct RootView: View {
     @Environment(\.scenePhase) private var phase
     @State private var tab: AppTab = Demo.startTab
-    @State private var path: [Route] = Demo.startPath
+    @State private var home: [Route] = Demo.startPath
+    @State private var feed: [Route] = []
+    @State private var settings: [Route] = Demo.settingsPath
 
     var body: some View {
         TabView(selection: $tab) {
-            NavigationStack(path: $path) {
-                ConsoleView(goSettings: { tab = .settings })
-                    .navigationDestination(for: Route.self) { r in
-                        switch r {
-                        case .device(let n): DeviceDetailView(name: n)
-                        case .playback(let n): PlaybackView(name: n)
-                        }
-                    }
+            NavigationStack(path: $home) {
+                HomeView(goSettings: { tab = .settings }).pages($home)
             }
-            .tabItem { Label("控制台", systemImage: "square.grid.2x2.fill") }
-            .tag(AppTab.console)
+            .tabItem { Label("家里", systemImage: "house.fill") }
+            .tag(AppTab.home)
 
-            NavigationStack { EventsView() }
-                .tabItem { Label("事件", systemImage: "list.bullet.rectangle.portrait.fill") }
-                .tag(AppTab.events)
+            NavigationStack(path: $feed) {
+                FeedView { feed.append(.device($0.device.name, at: $0.event.name)) }.pages($feed)
+            }
+            .tabItem { Label("动态", systemImage: "clock.arrow.circlepath") }
+            .tag(AppTab.feed)
 
-            NavigationStack { SettingsView() }
+            NavigationStack(path: $settings) { SettingsView().pages($settings) }
                 .tabItem { Label("设置", systemImage: "gearshape.fill") }
                 .tag(AppTab.settings)
         }
+        .toastHost()
         .onAppear { Demo.prepare() }
         // 退到后台把实时画面都停了（省流量、省对方的电），回来再接着播
         .onChange(of: phase) {
@@ -63,4 +72,38 @@ struct RootView: View {
             if phase == .active { LiveHub.shared.resumeAll() }
         }
     }
+}
+
+private extension View {
+    func pages(_ path: Binding<[Route]>) -> some View {
+        navigationDestination(for: Route.self) { PageView(route: $0, path: path) }
+    }
+}
+
+/// 点进去的每一页
+private struct PageView: View {
+    let route: Route
+    @Binding var path: [Route]
+    @EnvironmentObject private var devices: DeviceStore
+
+    var body: some View {
+        switch route {
+        case .device(let n, let at):
+            if let d = devices.device(n) {
+                if d.kind.hasVideo { DevicePage(device: d, at: at) } else { DeviceSettings(device: d) { path = [] } }
+            } else { gone }
+        case .deviceSet(let n): with(n) { d in DeviceSettings(device: d) { path = [] } }
+        case .zones(let n): with(n) { ZonesPage(device: $0) }
+        case .monitor(let n): with(n) { MonitorSettings(device: $0) }
+        case .feed(let n):
+            FeedView(only: n) { path.append(.device($0.device.name, at: $0.event.name)) }.toolbar(.hidden, for: .tabBar)
+        case .events(let n): EventsView(filter: n.isEmpty ? nil : n)
+        }
+    }
+
+    @ViewBuilder private func with<V: View>(_ name: String, @ViewBuilder _ page: (Device) -> V) -> some View {
+        if let d = devices.device(name) { page(d) } else { gone }
+    }
+
+    private var gone: some View { EmptyPage(symbol: "questionmark.circle", title: "这台设备不在家里了", text: "可能刚刚删掉。") }
 }

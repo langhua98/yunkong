@@ -544,7 +544,10 @@ final class RemoteVideo: ObservableObject {
         Task {
             do { try await relay.post(RemoteBox.inbox(dev), send) } catch { tip = "没发出去：\(error.localizedDescription)"; return }
             let r = (try? await relay.wait(RemoteBox.receipt(dev, id), seconds: 15))?.first
-            tip = (r?["text"] as? String) ?? "对方没回话"
+            let said = (r?["text"] as? String) ?? "对方没回话"
+            tip = said
+            try? await Task.sleep(nanoseconds: 4_000_000_000)   // 看一眼就收起来，别一直挡着画面
+            if tip == said { tip = "" }
         }
     }
 

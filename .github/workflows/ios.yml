@@ -84,7 +84,8 @@ jobs:
           fi
           python3 scripts/upload_package.py "$IPA" XiaojuYunkong-
 
-  # 模拟器截图：每一页浅色、深色各一张（演示数据），在 Actions 这次运行的 Artifacts 里下载「screens」
+  # 模拟器：先自动点一遍（演示数据），再每一页截图（浅色白天、深色晚上，小屏幕的几页），
+  # 在 Actions 这次运行的 Artifacts 里下载「screens」。点不过也照样截图，方便看是哪里不对
   screens:
     runs-on: ${{ inputs.runner || 'macos-26' }}
     steps:
@@ -95,19 +96,33 @@ jobs:
           sudo xcode-select -s "$xcode"
           xcodebuild -version
       - name: Install XcodeGen
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
         run: brew install xcodegen
+      - name: Pick a simulator
+        working-directory: ios
+        run: bash scripts/simulator.sh >> "$GITHUB_ENV"
       - name: Build for the simulator
         working-directory: ios
         run: |
           xcodegen generate
           xcodebuild -project Yunkong.xcodeproj -scheme Yunkong -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
-            ONLY_ACTIVE_ARCH=YES ARCHS=$(uname -m) CODE_SIGNING_ALLOWED=NO build
-          codesign --force --sign - --timestamp=none build/Build/Products/Debug-iphonesimulator/Yunkong.app
-      - name: Take screenshots
+            -destination "id=$SIM" -derivedDataPath build -quiet \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- build-for-testing
+      - name: Click through the app
         working-directory: ios
-        run: bash scripts/screens.sh build/Build/Products/Debug-iphonesimulator/Yunkong.app shots
+        run: |
+          set -o pipefail
+          xcodebuild -project Yunkong.xcodeproj -scheme Yunkong -destination "id=$SIM" -derivedDataPath build \
+            -resultBundlePath walk.xcresult test-without-building 2>&1 | grep -vE '^\s+t = |^$' | tail -150
+      - name: Take screenshots
+        if: ${{ !cancelled() }}
+        working-directory: ios
+        run: bash scripts/screens.sh "$SIM" build/Build/Products/Debug-iphonesimulator/Yunkong.app shots
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() }}
         with:
           name: screens
-          path: ios/shots
+          path: |
+            ios/shots
+            ios/walk.xcresult

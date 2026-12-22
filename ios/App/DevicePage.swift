@@ -1,0 +1,439 @@
+import SwiftUI
+import UIKit
+
+// 一台设备：画面固定在顶上，下面是时间条、按钮，再下面能滚动：方向盘、谁来过。
+// 看以前的时候按钮换成：回到现在、存下来、删掉；手机横过来只剩画面。
+
+struct DevicePage: View {
+    let device: Device
+    let at: String?
+    @StateObject private var vw: Viewer
+    @StateObject private var jog = GimbalJog()
+    @StateObject private var asker = Asker()
+    @ObservedObject private var cams = CamStore.shared
+    @EnvironmentObject private var devices: DeviceStore
+    @Environment(\.verticalSizeClass) private var tall
+    @AppStorage("padOpen") private var padOpen = false
+    @State private var full = false
+    @State private var gimbal = false
+
+    init(device: Device, at: String?) {
+        self.device = device; self.at = at
+        _vw = StateObject(wrappedValue: Viewer(device))
+    }
+
+    private var title: String { devices.device(device.name)?.title ?? device.title }
+    /// 手机横着：只剩画面（只有放录像的时候才让横）
+    private var wide: Bool { tall == .compact }
+
+    var body: some View {
+        GeometryReader { g in
+            VStack(spacing: 0) {
+                Stage(vw: vw, full: $full, wide: wide)
+                    .frame(height: wide ? g.size.height : (g.size.width * 9 / 16).rounded())
+                    .zIndex(1)
+                if !wide {
+                    VStack(spacing: 0) {
+                        if device.records { Ribbon(vw: vw).frame(height: Ribbon.height).padding(.top, 10) }
+                        ActRow(vw: vw, asker: asker, padOpen: $padOpen, gimbal: $gimbal)
+                            .padding(.horizontal, 20).padding(.top, device.records ? 8 : 18).padding(.bottom, 10)
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                if padShown { PadPanel(device: device, jog: jog).padding(.top, 6).transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top))) }
+                                if device.records { DayList(vw: vw) } else { PhoneTools(device: device, asker: asker) }
+                            }
+                            .padding(.horizontal, 20).padding(.bottom, 24)
+                        }
+                        .scrollIndicators(.hidden)
+                        .refreshable { if device.records { await vw.m.fresh(0) } }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background { Lip(device: device, vw: vw) }
+                }
+            }
+        }
+        .background { Ambience(name: device.name).ignoresSafeArea() }
+        .animation(.snappy, value: padShown)
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 8) {
+                    Text(title).font(.headline).foregroundStyle(.white).lineLimit(1)
+                    DeviceWarn(device)
+                }
+                .accessibilityAddTraits(.isHeader)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: Route.deviceSet(device.name)) { BarIcon(symbol: "slider.horizontal.3", dark: true) }
+                    .accessibilityLabel("设置")
+            }
+        }
+        .toolbar(wide ? .hidden : .visible, for: .navigationBar)
+        .toolbar(.hidden, for: .tabBar)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .toolbarColorScheme(.dark, for: .navigationBar)
+        .statusBarHidden(wide)
+        .onAppear {
+            vw.appear(at: at)
+            turnable()
+            if Demo.screen == "live" { full = true }
+        }
+        .onDisappear {
+            vw.disappear()
+            Orientation.set(.portrait, rotate: Orientation.isLandscape ? .portrait : nil)
+        }
+        .onChange(of: vw.player == nil) { turnable() }
+        .task { await vw.watch() }
+        .task { await cams.load(device) }
+        .fullScreenCover(isPresented: $full, onDismiss: { turnable() }) { LiveView(device: device).toastHost(bottom: 40) }
+        .sheet(isPresented: $gimbal) { GimbalSheet(device: device) }
+        .askSheet(asker)
+    }
+
+    private var padShown: Bool { padOpen && !vw.past && cams.canTurn(device) }
+
+    /// 放录像的时候手机可以横过来
+    private func turnable() {
+        guard !full else { return }
+        if vw.player != nil { Orientation.set(.allButUpsideDown) }
+        else { Orientation.set(.portrait, rotate: Orientation.isLandscape ? .portrait : nil) }
+    }
+}
+
+/// 下半张：圆角的底，角上露出来的地方用画面的倒影垫着，看着像画面一直连下去
+private struct Lip: View {
+    let device: Device
+    @ObservedObject var vw: Viewer
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Group {
+                if vw.mode == .live { LivePicture(device) }
+                else if let t = vw.event?.thumb, vw.player == nil { Picture(t) }
+                else { Theme.deep }
+            }
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .scaleEffect(y: -1)
+            .frame(height: 30, alignment: .top).clipped()
+            UnevenRoundedRectangle(topLeadingRadius: 26, topTrailingRadius: 26, style: .continuous).fill(Theme.sheet)
+                .ignoresSafeArea(edges: .bottom)
+        }
+    }
+}
+
+// MARK: 画面
+
+private struct Stage: View {
+    @ObservedObject var vw: Viewer
+    @Binding var full: Bool
+    let wide: Bool
+    @ObservedObject private var hub = RecordHub.shared
+    @ObservedObject private var video: RemoteVideo
+    @ObservedObject private var cams = CamStore.shared
+    @AppStorage("liveSound") private var sound = true
+
+    init(vw: Viewer, full: Binding<Bool>, wide: Bool) {
+        self.vw = vw; _full = full; self.wide = wide
+        video = vw.video
+    }
+
+    var body: some View {
+        ZStack {
+            if vw.mode == .live { live } else { past }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier(vw.mode == .live ? "stage-live" : "stage-past")
+    }
+
+    private var hasFrame: Bool { Demo.on || video.frame != nil }
+
+    @ViewBuilder private var live: some View {
+        LivePicture(vw.device, fit: true).background(Theme.deep)
+        if !hasFrame {
+            StageNote(text: video.note.isEmpty ? (video.running ? "正在连…" : "没在播") : video.note, busy: video.running,
+                      retry: video.running ? nil : { LiveHub.shared.restart(vw.device, sound: LivePrefs.sound) })
+        }
+        if let b = cams.blips[vw.device.name] { Pill(text: b).transition(.opacity) }
+        HStack(spacing: 8) {
+            let on = sound && !video.muted
+            GlassButton(on ? "speaker.wave.2.fill" : "speaker.slash.fill", on ? "静音" : "打开声音") { LiveHub.shared.toggleSound(vw.device) }
+            GlassButton("arrow.up.left.and.arrow.down.right", "全屏看") { full = true }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+    }
+
+    @ViewBuilder private var past: some View {
+        if let p = vw.player {
+            PlayerController(player: p).background(Color.black)
+            if !vw.note.isEmpty { Pill(text: vw.note) }
+        } else {
+            Theme.deep
+            if let t = vw.event?.thumb { Picture(t, fit: true) }
+            if !Demo.on || !vw.fail.isEmpty {
+                StageNote(text: vw.fail.isEmpty ? (!vw.note.isEmpty ? vw.note : vw.m.note.isEmpty ? "正在取录像…" : vw.m.note) : vw.fail,
+                          busy: vw.fail.isEmpty, light: vw.event?.thumb != nil)
+            }
+        }
+    }
+}
+
+struct StageNote: View {
+    let text: String
+    var busy = false
+    var light = false
+    var retry: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if busy { ProgressView().tint(.white) } else if retry != nil { Image(systemName: "video.slash.fill").font(.title2) }
+            Text(text).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
+                .shadow(color: Color(uiColor: UIColor(hex: 0x06122c)).opacity(0.6), radius: 3, y: 1)
+            if let retry {
+                Button { Haptics.tap(); retry() } label: {
+                    Text("再试一次").font(.subheadline.weight(.semibold)).padding(.horizontal, 20).frame(height: 44)
+                        .glass(Capsule(), interactive: true)
+                }
+                .buttonStyle(PressStyle())
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 28)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(uiColor: UIColor(hex: 0x06122c)).opacity(light ? 0.34 : 0.58))
+    }
+}
+
+// MARK: 画面下面那一排
+
+/// 说话、转镜头、补光灯、截图。看以前的时候换成：回到现在、存下来、删掉
+private struct ActRow: View {
+    @ObservedObject var vw: Viewer
+    @ObservedObject var asker: Asker
+    @Binding var padOpen: Bool
+    @Binding var gimbal: Bool
+    @ObservedObject private var cams = CamStore.shared
+    @ObservedObject private var control = RemoteControl.shared
+    @EnvironmentObject private var devices: DeviceStore
+    @AppStorage("actSecs") private var secs = 5
+    @State private var saving = false
+    @State private var confirming = false
+    @State private var shared: SharedFile?
+
+    init(vw: Viewer, asker: Asker, padOpen: Binding<Bool>, gimbal: Binding<Bool>) {
+        self.vw = vw; self.asker = asker; _padOpen = padOpen; _gimbal = gimbal
+    }
+
+    private var d: Device { vw.device }
+
+    var body: some View {
+        HStack(spacing: 10) { if vw.past { past } else { live } }
+            .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+            .sheet(item: $shared) { ShareSheet(url: $0.url).presentationDetents([.medium, .large]) }
+            .confirmationDialog("删掉这段？", isPresented: $confirming, titleVisibility: .visible) {
+                Button("删掉", role: .destructive) { Task { await vw.remove() } }
+            } message: { Text(d.kind == .camera ? "会挪进云盘的回收站，30 天内能找回来。" : "那台手机上的这一段会被删掉。") }
+    }
+
+    // MARK: 现在
+
+    @ViewBuilder private var live: some View {
+        let cam = d.kind == .camera
+        if cam && cams.of(d.name).says("talk") { TalkButton(device: d) }
+        else if cam { WideButton(symbol: "camera.fill", text: "截图") { LiveHub.shared.capture(d) } }
+        else {
+            WideButton(symbol: "camera.fill", text: "拍照", busy: control.isPending("photo", on: d.name)) {
+                asker.ask(d, "photo", lens: "back")
+            }
+        }
+        if cam ? cams.canTurn(d) : d.kind.hasGimbal {
+            RoundButton(symbol: "arrow.up.and.down.and.arrow.left.and.right", label: "转镜头", on: cam && padOpen) {
+                if cam { withAnimation(.snappy) { padOpen.toggle() } } else { gimbal = true }
+            }
+        }
+        let lit = devices.status[d.name]?.torch == true
+        RoundButton(symbol: lit ? d.lamp.on : d.lamp.off, label: d.lamp.name, on: lit, busy: control.isPending("torch", on: d.name)) {
+            Task { await cams.toggleTorch(d) }
+        }
+        if cam && cams.of(d.name).says("talk") {
+            RoundButton(symbol: "camera.fill", label: "截图") { LiveHub.shared.capture(d) }
+        }
+        if !cam {
+            RoundButton(symbol: "bell.fill", label: "让它响铃", busy: control.isPending("ring", on: d.name)) {
+                asker.ask(d, "ring", seconds: secs)
+            }
+        }
+    }
+
+    // MARK: 以前
+
+    @ViewBuilder private var past: some View {
+        WideButton(symbol: "", text: "回到现在", soft: true) { vw.live() }
+        if vw.mode != .live {
+            Menu {
+                Button { save { u in toast(await ClipSaver.album(u)) } } label: { Label("存到相册", systemImage: "photo.on.rectangle") }
+                Button {
+                    save { u in
+                        if let f = await ClipSaver.file(u) { shared = SharedFile(url: f) } else { toast("没下下来，等一会儿再试") }
+                    }
+                } label: { Label("分享…", systemImage: "square.and.arrow.up") }
+            } label: { RoundIcon(symbol: "square.and.arrow.down", busy: saving) }
+                .accessibilityLabel("存下来")
+        }
+        if vw.mode == .clip, vw.event != nil { RoundButton(symbol: "trash", label: "删掉") { confirming = true } }
+    }
+
+    private func toast(_ s: String) { Toast.shared.show(s) }
+
+    private func save(_ run: @escaping (URL) async -> Void) {
+        guard let u = vw.url else { toast("录像还没取到，等它放起来再存"); return }
+        guard !saving else { return }
+        saving = true
+        if !u.isFileURL { toast("正在下载这一段…") }
+        Task { await run(u); saving = false }
+    }
+}
+
+struct SharedFile: Identifiable { let url: URL; var id: String { url.path } }
+
+struct ShareSheet: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> UIActivityViewController { UIActivityViewController(activityItems: [url], applicationActivities: nil) }
+    func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
+}
+
+// MARK: 发一条指令，把结果拿出来看
+
+/// 照片、录音、位置、文字弹出来看；只是做一下的（响铃、震动）说一声就行
+@MainActor
+final class Asker: ObservableObject {
+    @Published var shown: ConsoleEvent?
+
+    func ask(_ d: Device, _ action: String, lens: String? = nil, seconds: Int? = nil, wait: TimeInterval = 90, extra: [String: Any] = [:]) {
+        let rc = RemoteControl.shared
+        guard !rc.isPending(action, on: d.name) else { return }
+        Haptics.tap()
+        Task {
+            guard await rc.send(action, to: d.name, lens: lens, seconds: seconds, wait: wait, extra: extra) else { return }
+            let r = rc.reply(action, from: d.name)
+            guard (r?["ok"] as? Bool) ?? true else { return }
+            let text = RemoteControl.firstLine(r?["text"] as? String ?? "")
+            if ["ring", "vibrate"].contains(action) { Toast.shared.show(text.isEmpty ? "好了" : text); return }
+            shown = EventStore.shared.events.first { $0.target == d.name && $0.action == action }
+        }
+    }
+}
+
+extension View {
+    func askSheet(_ a: Asker) -> some View { modifier(AskSheet(asker: a)) }
+}
+
+private struct AskSheet: ViewModifier {
+    @ObservedObject var asker: Asker
+    func body(content: Content) -> some View { content.sheet(item: $asker.shown) { EventDetailView(event: $0) } }
+}
+
+/// 安卓、iPhone 能做的别的事
+struct PhoneTools: View {
+    let device: Device
+    @ObservedObject var asker: Asker
+    @ObservedObject private var control = RemoteControl.shared
+    @AppStorage("actSecs") private var secs = 5
+
+    init(device: Device, asker: Asker) { self.device = device; self.asker = asker }
+
+    var body: some View {
+        SetGroup(title: "还能让它做") {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 6) {
+                tool("前面拍一张", "arrow.triangle.2.circlepath.camera", "photo") { asker.ask(device, "photo", lens: "front") }
+                tool("录 \(secs) 秒音", "mic", "audio") { asker.ask(device, "audio", seconds: secs) }
+                tool("响 \(secs) 秒", "bell", "ring") { asker.ask(device, "ring", seconds: secs) }
+                tool("在哪里", "location", "location") { asker.ask(device, "location") }
+                tool("震一下", "iphone.radiowaves.left.and.right", "vibrate") { asker.ask(device, "vibrate", extra: ["ms": 800]) }
+                tool("它怎么样", "info.circle", "info") { asker.ask(device, "info", wait: 25) }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 14)
+            Row {
+                ViewThatFits(in: .horizontal) {
+                    HStack { Text("录音、响铃多久").fixedSize(); Spacer(minLength: 8); times }
+                    VStack(alignment: .leading, spacing: 8) { Text("录音、响铃多久"); times }
+                }
+            }
+        }
+    }
+
+    private var times: some View { Seg(options: [(5, "5"), (10, "10"), (30, "30"), (60, "60 秒")], value: secs) { secs = $0 } }
+
+    private func tool(_ title: String, _ symbol: String, _ action: String, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            VStack(spacing: 8) {
+                RoundIcon(symbol: symbol, busy: control.isPending(action, on: device.name)).scaleEffect(0.87)
+                Text(title).font(.footnote).foregroundStyle(Theme.text).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity).padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressStyle())
+    }
+}
+
+// MARK: 这天、前一天，谁来过
+
+private struct DayList: View {
+    @ObservedObject var vw: Viewer
+    @ObservedObject private var hub = RecordHub.shared
+    @State private var picking = false
+    @State private var most = 8
+
+    init(vw: Viewer) { self.vw = vw }
+
+    private var yesterday: String { RecDay.key(Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date()) }
+
+    var body: some View {
+        let now = vw.marks(vw.day), before = vw.day == RecDay.today ? vw.marks(yesterday) : []
+        VStack(alignment: .leading, spacing: 0) {
+            DayHead(title: Format.dayTitle(RecDay.start(vw.day))) {
+                Button {
+                    Haptics.tap()
+                    if picking && vw.day != RecDay.today && vw.mode == .live { vw.live() }
+                    withAnimation(.snappy) { picking.toggle() }
+                } label: { MoreLabel(text: picking ? "收起" : "别的日子", symbol: picking ? "chevron.up" : "chevron.right") }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("other-days")
+            }
+            if picking { DayStrip(day: vw.day, dots: vw.dots) { vw.open(day: $0) }.padding(.horizontal, -6).padding(.bottom, 8) }
+            if now.isEmpty { nothing } else { group(now) }
+            if !before.isEmpty {
+                DayHead(title: "昨天") {}.padding(.top, 10)
+                group(before)
+            }
+            NavigationLink(value: Route.feed(vw.device.name)) { MoreLabel(text: "看全部") }
+                .buttonStyle(.plain).padding(.top, 10)
+        }
+        .padding(.top, 2)
+        .onChange(of: vw.day) { most = 8 }
+    }
+
+    @ViewBuilder private var nothing: some View {
+        let m = vw.m, busy = m.busy || vw.loadingDay
+        HStack(spacing: 8) {
+            if busy { ProgressView() }
+            Text(busy ? "正在看有没有人来过…" : m.failed && m.events.isEmpty ? (m.note.isEmpty ? "没问到，等一会儿再看" : m.note)
+                 : vw.day == RecDay.today ? "今天还没人来过" : "这天没人来过，也没动静").foregroundStyle(Theme.muted)
+        }
+        .padding(.vertical, 12)
+    }
+
+    @ViewBuilder private func group(_ l: [MonitorEvent]) -> some View {
+        EventGrid {
+            ForEach(l.prefix(most)) { e in
+                EventCard(device: vw.device, event: e, on: vw.event?.name == e.name) { Haptics.tap(); vw.play(e) }
+            }
+        }
+        .padding(.top, 4)
+        if l.count > most { SoftButton(text: "还有 \(l.count - most) 次", block: true) { most += 24 }.padding(.top, 14) }
+    }
+}

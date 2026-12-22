@@ -1,143 +1,195 @@
 import SwiftUI
 import UIKit
 
-// 演示模式：只在启动参数里有 -demo 时打开（GitHub 上用模拟器截图用，正常打开 App 永远不会进来）。
-// 放几台假设备、假状态、假记录，画面是代码画的；不连云盘、不发指令、不存东西。
-// -screen console | device | live | events | settings | add：一打开就停在哪一页。
+// 演示模式：只在启动参数里有 -demo 时打开（GitHub 上用模拟器截图、自动点一遍用，正常打开 App 永远不会进来）。
+// 放几台假设备、假状态、假录像；不连云盘、不发指令、不存东西。
+// 画面用 ios/scripts/demo/ 里的图（自己做的三维场景，只放进模拟器版），没有图就用代码画一间屋子。
+// -screen home | device | past | pad | live | set | recset | monitor | feed | events | settings | add：一打开就停在哪一页。
+// -night：晚上。时间固定成下午 3:26 / 晚上 9:40，每次截的图都一样。
 enum Demo {
     static let args = ProcessInfo.processInfo.arguments
     static let on = args.contains("-demo")
+    static let night = args.contains("-night")
     static let screen: String = {
         guard on, let i = args.firstIndex(of: "-screen"), i + 1 < args.count else { return "" }
         return args[i + 1]
     }()
-    static var livePresented = false
     private static var prepared = false
 
     static var startTab: AppTab {
         switch screen {
-        case "events": .events
-        case "settings": .settings
-        default: .console
+        case "feed": .feed
+        case "settings", "events": .settings
+        default: .home
         }
     }
 
     static var startPath: [Route] {
         switch screen {
-        case "device", "live": [.device("监控")]
-        case "playback": [.device("A"), .playback("A")]
-        case "timeline", "recset": [.device("监控"), .playback("监控")]
+        case "device", "pad", "live": [.device("前门")]
+        case "past": [.device("前门", at: "door-1024")]
+        case "phone": [.device("Vania")]
+        case "set": [.device("前门"), .deviceSet("前门")]
+        case "recset": [.device("监控"), .deviceSet("监控")]
+        case "zones": [.device("前门"), .deviceSet("前门"), .zones("前门")]
+        case "monitor": [.device("A"), .deviceSet("A"), .monitor("A")]
         default: []
         }
     }
 
-    /// 控制台上这几台的小图在「实时」
-    static let tileLive: Set<String> = ["监控", "A"]
+    static var settingsPath: [Route] { screen == "events" ? [.events("")] : [] }
 
-    /// 放一条「正在执行」，控制台和事件页才看得到那一块
+    /// 换一个时区，让「现在」正好是下午 3:26（晚上是 9:40）。要在用到任何时间之前做
+    static func setClock() {
+        guard on else { return }
+        let want = night ? 21 * 3600 + 40 * 60 : 15 * 3600 + 26 * 60
+        var off = want - Int(Date().timeIntervalSince1970) % 86_400
+        if off > 43_200 { off -= 86_400 }
+        if off < -43_200 { off += 86_400 }
+        NSTimeZone.default = TimeZone(secondsFromGMT: off) ?? .current
+    }
+
+    static var now: Date { Date() }
+
+    /// 门铃有哪些按钮、现在什么设置；放一条「正在做」，那一页才看得到那一块
     @MainActor static func prepare() {
         guard on, !prepared else { return }
         prepared = true
-        if ["console", "events"].contains(screen) { RemoteControl.shared.demoPending("audio", "A") }
+        UserDefaults.standard.set(screen == "pad", forKey: "padOpen")
+        if screen == "events" { RemoteControl.shared.demoPending("audio", "A") }
+    }
+
+    static func setDefaults() {
+        guard on else { return }
+        let d = UserDefaults.standard
+        for k in ["cam.features.前门", "cam.bell.前门", "gimbal.supported.前门", "cam.features.监控", "cam.bell.监控",
+                  "gimbal.supported.监控", "star", "liveStats", "gimbal.step", "actSecs"] { d.removeObject(forKey: k) }
+        d.set(["torch", "flip", "quality", "talk", "settings", "gimbal", "info", "record"], forKey: "cam.features.前门")
+        d.set(true, forKey: "cam.bell.前门")
+        d.set(true, forKey: "gimbal.supported.前门")
+        d.set(false, forKey: "gimbal.supported.监控")
+        d.set(screen == "live", forKey: "liveStats")
+    }
+
+    /// 假的回话
+    static func reply(_ action: String, _ dev: String, _ x: [String: Any]) -> [String: Any] {
+        switch action {
+        case "cam_get":
+            if dev == "前门" {
+                return ["ok": true, "state": ["features": ["torch", "flip", "quality", "talk", "settings", "gimbal", "info", "record"],
+                                              "night": false, "flip": false, "hd": true, "human_detect": true, "motion": true, "motion_sens": 60,
+                                              "ring_volume": 80, "mic_gain": 120, "color_night": false, "track": true, "guard": true,
+                                              "zones": [["x1": 20, "y1": 30, "x2": 82, "y2": 96]]] as [String: Any]]
+            }
+            return ["ok": true, "state": ["brightness": 50, "contrast": 55, "led": false, "night": false] as [String: Any]]
+        case "gimbal": return ["ok": dev == "前门" || dev == "Vania", "text": "转好了"]
+        case "info": return ["ok": true, "text": "电量：64%（在充电）"]
+        default: return ["ok": true, "text": "好了"]
+        }
     }
 
     // MARK: 设备和状态
 
     static let devices: [Device] = [
-        Device(name: "监控", alias: "门口", kind: .camera),
+        Device(name: "前门", kind: .camera),
         Device(name: "A", alias: "客厅", kind: .android),
         Device(name: "Vania", alias: "书房", kind: .iphone),
-        Device(name: "B", alias: "阳台", kind: .android),
+        Device(name: "监控", alias: "阳台", kind: .camera),
     ]
 
     static var status: [String: DeviceStatus] {
-        let now = Date()
+        let n = now
         return [
-            "监控": DeviceStatus(lastSeen: now.addingTimeInterval(-40), battery: 86, charging: false, torch: false,
-                               info: cameraInfo, infoAt: now.addingTimeInterval(-40), snapshotAt: now.addingTimeInterval(-120)),
-            "A": DeviceStatus(lastSeen: now.addingTimeInterval(-90), battery: 64, charging: true, torch: true,
-                              snapshotAt: now.addingTimeInterval(-1800)),
-            "Vania": DeviceStatus(lastSeen: now.addingTimeInterval(-3 * 3600), battery: 18, charging: false),
-            "B": DeviceStatus(lastSeen: now.addingTimeInterval(-2 * 86400), lastMiss: now.addingTimeInterval(-600),
-                              battery: 41, charging: false, snapshotAt: now.addingTimeInterval(-2 * 86400)),
+            "前门": DeviceStatus(lastSeen: n.addingTimeInterval(-40), battery: 86, charging: true, torch: false, snapshotAt: n.addingTimeInterval(-120)),
+            "A": DeviceStatus(lastSeen: n.addingTimeInterval(-90), battery: 64, charging: true, torch: false, snapshotAt: n.addingTimeInterval(-1800)),
+            "Vania": DeviceStatus(lastSeen: n.addingTimeInterval(-600), battery: 12, charging: false, snapshotAt: n.addingTimeInterval(-600)),
+            "监控": DeviceStatus(lastSeen: n.addingTimeInterval(-60), snapshotAt: n.addingTimeInterval(-60)),
         ]
     }
 
-    static let cameraInfo = "监控：TKX11E1（局域网）\n电量：86%（没插电，用电池，3.93 V）\n夜视红外：关  指示灯：灭\n省电模式：开"
+    private static var files: [String: UIImage] = [:]
+    /// 仓库里的示例图；没放进来就画一间
+    static func picture(_ name: String, _ seed: Int = 0) -> UIImage {
+        if let i = files[name] { return i }
+        let i = Bundle.main.url(forResource: "demo-" + name, withExtension: "jpg").flatMap { UIImage(contentsOfFile: $0.path) }
+            ?? room(seed, night: night)
+        files[name] = i
+        return i
+    }
+
+    static func liveFrame(_ d: Device) -> UIImage? {
+        switch d.name {
+        case "前门": picture(night ? "door-ir-live" : "door-live", 0)
+        case "A": picture(night ? "living-ir" : "living", 1)
+        case "监控": picture(night ? "balcony-ir" : "balcony", 2)
+        default: picture("study", 2)
+        }
+    }
 
     static var snapshots: [String: UIImage] {
-        ["监控": cameraScene, "A": room(1), "B": room(2, night: true)]
+        Dictionary(uniqueKeysWithValues: devices.compactMap { d in liveFrame(d).map { (d.name, $0) } })
     }
 
-    static let cameraScene = room(0)
-    static func liveFrame(_ d: Device) -> UIImage? { d.kind == .camera ? cameraScene : room(1) }
-
-    // MARK: 记录
+    // MARK: 最近做过的
 
     static func events() -> ([ConsoleEvent], [UUID: UIImage]) {
-        let now = Date()
-        func e(_ ago: TimeInterval, _ t: String, _ a: String, _ text: String, _ o: ConsoleEvent.Outcome = .ok,
-               image: Bool = false) -> ConsoleEvent {
-            ConsoleEvent(date: now.addingTimeInterval(-ago), target: t, action: a, text: text, outcome: o, hasImage: image)
+        let n = now
+        func e(_ ago: TimeInterval, _ t: String, _ a: String, _ text: String, _ o: ConsoleEvent.Outcome = .ok, image: Bool = false) -> ConsoleEvent {
+            ConsoleEvent(date: n.addingTimeInterval(-ago), target: t, action: a, text: text, outcome: o, hasImage: image)
         }
         let list = [
-            e(120, "监控", "info", cameraInfo + "\n（0.8 秒）"),
+            e(120, "前门", "video", "实时画面截图（存到相册了）", image: true),
             e(360, "A", "photo", "拍好了（后置，1280×960）\n（2.1 秒）", image: true),
-            e(600, "B", "info", "设备信息：等不到回执。确认对方开着待命、口令和设备名一致。", .failed),
-            e(2400, "Vania", "location", "纬度 31.23，经度 121.47，精度 10 米\n（3.4 秒）"),
+            e(600, "Vania", "info", "它没回话。看看那台设备开着没有、口令和名字对不对。", .failed),
+            e(2400, "Vania", "ring", "响完了\n（5.4 秒）"),
             e(3600, "A", "torch", "手电开了\n（0.6 秒）"),
-            e(86400 + 1200, "监控", "video", "实时画面截图（已存到相册）", image: true),
+            e(86400 + 1200, "前门", "gimbal", "转好了\n（1.2 秒）"),
             e(86400 + 4000, "A", "audio", "录好了，10 秒\n（12.3 秒）"),
         ]
-        var imgs: [UUID: UIImage] = [:]
-        imgs[list[1].id] = room(1)
-        imgs[list[5].id] = cameraScene
-        return (list, imgs)
+        return (list, [list[0].id: picture("door-live"), list[1].id: picture("living", 1)])
     }
 
-    // MARK: 录像（回放页）
+    // MARK: 录像
 
-    static let recordings: [MonitorEvent] = {
-        let now = Date()
-        func r(_ ago: TimeInterval, _ dur: Int, _ labels: String, _ seed: Int, night: Bool = false, sound: Bool = false,
-               cloud: Bool = true) -> MonitorEvent {
-            MonitorEvent(name: "demo-\(Int(ago))", at: now.addingTimeInterval(-ago), dur: dur, motions: 2, video: !sound,
-                         uploaded: cloud ? "/demo" : "", size: 1 << 20, labels: labels, sound: sound,
-                         thumb: Demo.room(seed, night: night))
+    static func records(_ device: String) -> [MonitorEvent] {
+        let c = Calendar.current, today = c.startOfDay(for: now)
+        func r(_ name: String, _ back: Int, _ h: Int, _ m: Int, _ secs: Int, _ labels: String, _ pic: String, sound: Bool = false) -> MonitorEvent? {
+            guard let at = c.date(byAdding: .day, value: -back, to: today)?.addingTimeInterval(TimeInterval(h * 3600 + m * 60)), at < now else { return nil }
+            return MonitorEvent(name: name, at: at, dur: secs * 1000, motions: 2, video: !sound, uploaded: "/demo", size: 1 << 20,
+                                labels: labels, sound: sound, thumb: sound ? nil : picture(pic, 1))
         }
-        return [
-            r(600, 42_000, "人×1", 1),
-            r(2_700, 18_000, "猫", 1),
-            r(5_400, 9_000, "", 1, sound: true, cloud: false),
-            r(9_000, 65_000, "人×2", 0),
-            r(86_400 + 3_000, 31_000, "人×1", 2, night: true),
-            r(86_400 + 9_000, 12_000, "", 2, night: true, cloud: false),
-        ]
-    }()
+        switch device {
+        case "前门":
+            return [r("door-0741", 0, 7, 41, 12, "", "door-cat"), r("door-1024", 0, 10, 24, 38, "人×1", "door-now"),
+                    r("door-2032", 0, 20, 32, 46, "人×1", "door-bag-ir"),
+                    r("door-y2114", 1, 21, 14, 24, "人×1、按门铃", "door-bell-ir"), r("door-y1630", 1, 16, 30, 18, "", "door-cat"),
+                    r("door-y1102", 1, 11, 2, 29, "人×1", "door-now"), r("door-z0915", 3, 9, 15, 33, "人×1", "door-now")].compactMap { $0 }
+        case "A":
+            return [r("living-1210", 0, 12, 10, 15, "猫", "living-cat"), r("living-1405", 0, 14, 5, 9, "", "", sound: true),
+                    r("living-y1820", 1, 18, 20, 21, "猫", "living-cat")].compactMap { $0 }
+        case "监控": return [r("balcony-1320", 0, 13, 20, 14, "", "balcony"), r("balcony-y0830", 1, 8, 30, 20, "", "balcony")].compactMap { $0 }
+        default: return []
+        }
+    }
 
-    /// 监控「全天」时间轴：今天 0 点到现在每 10 分钟一段（凌晨断过半小时），最后一段正在录；有动静的几段
-    static let timeline: RecDay = {
-        let cal = Calendar.current
-        let now = Date()
-        let start = cal.startOfDay(for: now)
-        var segs: [RecPiece] = []
-        var t = start
-        while t < now.addingTimeInterval(-600) {
-            let h = cal.component(.hour, from: t), m = cal.component(.minute, from: t)
-            if !(h == 3 && (10..<40).contains(m)) {
-                segs.append(RecPiece(name: "全天-\(Int(t.timeIntervalSince1970))", at: t, dur: 600, path: "/demo"))
+    /// 全天录像：10 分钟一段，中间断过一阵；今天的最后一段正在录
+    static func recDay(_ day: String, _ device: String) -> RecDay {
+        let start = RecDay.start(day), end = min(now, start.addingTimeInterval(86_400))
+        guard start < now, start > now.addingTimeInterval(-10 * 86_400) else { return RecDay() }
+        var segs: [RecPiece] = [], t = start.addingTimeInterval(6 * 3600)
+        while t < end {
+            let h = t.timeIntervalSince(start) / 3600
+            if !(13.1..<14).contains(h) {
+                let live = t.addingTimeInterval(600) > now
+                segs.append(RecPiece(name: "all-\(Int(t.timeIntervalSince1970))", at: t, dur: live ? now.timeIntervalSince(t) : 600,
+                                     path: live ? "" : "/demo", live: live))
             }
             t = t.addingTimeInterval(600)
         }
-        segs.append(RecPiece(name: "全天-live", at: t, dur: now.timeIntervalSince(t), path: "", live: true))
-        let evs = [1.2, 6.9, 7.4, 8.1, 12.6, 13.0].compactMap { hrs -> RecPiece? in
-            let at = start.addingTimeInterval(hrs * 3600)
-            return at < now ? RecPiece(name: "动静-\(hrs)", at: at, dur: 40 + hrs * 3, path: "/demo") : nil
-        }
-        return RecDay(day: RecDay.today, segments: segs, events: evs,
-                      days: [RecDay.today, RecDay.fmt.string(from: now.addingTimeInterval(-86_400)),
-                             RecDay.fmt.string(from: now.addingTimeInterval(-2 * 86_400))])
-    }()
+        var r = RecDay()
+        r.day = day; r.segments = segs; r.loadedAt = Date()
+        return r
+    }
 
     // MARK: 画面（代码画一间屋子，像监控拍的）
 

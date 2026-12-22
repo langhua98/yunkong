@@ -1,380 +1,220 @@
 import SwiftUI
 import UIKit
 
-// 实时画面（全屏，深色，打开就转横屏）：画面铺满，控制条浮在上面（iOS 26 是液态玻璃）。
-// 和控制台小图、设备页大画面看的是同一路（LiveHub），进出全屏画面不断。
-// 点一下画面藏起 / 显示控制条，两指捏合放大、拖动，双击还原。
-// 上面：关闭、设备名、「直播」和时长、画面数据开关；下面：声音、手电 / 夜视、截图、换镜头、设置。
+// 全屏看：打开就转横屏，也能转成竖屏（画面在上、方向盘在中间、说话在下面）。
+// 和首页、设备页看的是同一路（LiveHub），进出画面不断。
+// 4 秒不碰，按钮自己收起来；点一下画面收起 / 出来，两指捏合放大，点两下还原。
+
 struct LiveView: View {
     let device: Device
-    @EnvironmentObject var devices: DeviceStore
-    @ObservedObject var video: RemoteVideo
+    @EnvironmentObject private var devices: DeviceStore
+    @ObservedObject private var video: RemoteVideo
+    @ObservedObject private var cams = CamStore.shared
+    @ObservedObject private var control = RemoteControl.shared
+    @ObservedObject private var talk = TalkController.shared
+    @StateObject private var jog = GimbalJog()
     @Environment(\.dismiss) private var dismiss
-
-    @AppStorage("liveFps") private var fps = 10
-    @AppStorage("liveWidth") private var width = 480
-    @AppStorage("liveQuality") private var quality = 50.0
     @AppStorage("liveSound") private var sound = true
     @AppStorage("liveLens") private var lens = "back"
-    @AppStorage("remoteVideoCompat") private var compat = false
-    @AppStorage("remoteVideoFlip") private var flip = false
-    @AppStorage("remoteVideoStamp") private var stamp = true
+    @AppStorage("liveStats") private var stats = false
 
-    @State private var exposure = 0.0
-    @State private var zoom = 0.0
-    @State private var torch = false
     @State private var chrome = true
-    @State private var showStats = Demo.on
+    @State private var touched = Date()
     @State private var settings = false
-    @State private var scale: CGFloat = 1
-    @State private var baseScale: CGFloat = 1
-    @State private var offset: CGSize = .zero
-    @State private var baseOffset: CGSize = .zero
-    @State private var startedAt = Date()
     @State private var flash = false
-    @State private var toast = ""
     @State private var holding = false
     @State private var landscape = true
+    @State private var since = Date()
+    @State private var scale: CGFloat = 1
+    @State private var base: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var from: CGSize = .zero
 
-    private var isCamera: Bool { device.kind == .camera }
-    /// 前门门铃：灯是补光灯，开关走桥接的 torch 指令（门铃会重启编码器，画面顿一下）
-    private var isBell: Bool { isCamera && CamSettings.isBell(device.name) }
-    private var frame: UIImage? { Demo.on ? Demo.liveFrame(device) : video.frame }
-    private var isLive: Bool { frame != nil }
+    init(device: Device) {
+        self.device = device
+        video = LiveHub.shared.video(device.name)
+    }
+
+    private var cam: Bool { device.kind == .camera }
+    private var hasFrame: Bool { Demo.on || video.frame != nil }
+    private var talks: Bool { cams.of(device.name).says("talk") }
+    private var turns: Bool { cams.canTurn(device) }
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            picture
-            if flash { Color.white.ignoresSafeArea().allowsHitTesting(false) }
-            if chrome { controls.transition(.opacity) }
-            if !toast.isEmpty {
-                Text(toast)
-                    .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 18).padding(.vertical, 10)
-                    .glass(Capsule())
-                    .transition(.scale.combined(with: .opacity))
-                    .allowsHitTesting(false)
+        GeometryReader { g in
+            let wide = g.size.width > g.size.height
+            ZStack {
+                picture(g, wide: wide)
+                if flash { Color.white.ignoresSafeArea().allowsHitTesting(false) }
+                if chrome { controls(g.size, wide: wide).transition(.opacity) }
             }
+            .frame(width: g.size.width, height: g.size.height)
         }
-        .preferredColorScheme(.dark)
-        .statusBarHidden(!chrome)
+        .background { Ambience(name: device.name).ignoresSafeArea() }
+        .environment(\.colorScheme, .dark)
+        .statusBarHidden(landscape || !chrome)
         .persistentSystemOverlays(chrome ? .automatic : .hidden)
-        .onAppear {
-            torch = devices.status[device.name]?.torch == true
-            start()
+        .onAppear(perform: start)
+        .onDisappear(perform: finish)
+        .task(id: touched) {
+            // 4 秒不碰就收起来。正在说话、开着设置、旁白模式不收
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled, hasFrame, !settings, talk.phase == .idle, !jog.moving, landscape,
+                  !UIAccessibility.isVoiceOverRunning, Demo.screen != "live" else { return }
+            withAnimation(.easeInOut(duration: 0.25)) { chrome = false }
         }
-        .onDisappear { finish() }
-        .sheet(isPresented: $settings) { settingsSheet }
+        .onChange(of: talk.phase) { touched = Date() }
+        .onChange(of: jog.moving) { touched = Date() }
+        .sheet(isPresented: $settings, onDismiss: { touched = Date() }) { LiveSettings(device: device).environment(\.colorScheme, .dark) }
     }
 
     // MARK: 画面
 
-    private var picture: some View {
-        ZStack {
-            if let img = frame {
-                Image(uiImage: img)
-                    .resizable().scaledToFit()
-                    .scaleEffect(scale)
-                    .offset(offset)
-            } else {
-                VStack(spacing: 16) {
-                    if video.running || Demo.on {
-                        ProgressView().controlSize(.large).tint(.white)
-                    } else {
-                        Image(systemName: "video.slash.fill").font(.system(size: 40)).foregroundStyle(.white.opacity(0.6))
-                    }
-                    Text(video.note.isEmpty ? "正在连接…" : video.note)
-                        .font(.subheadline).foregroundStyle(.white.opacity(0.8))
-                        .multilineTextAlignment(.center)
-                    if !video.running && !Demo.on {
-                        Button("重新连接") { Haptics.tap(); restart() }
-                            .buttonStyle(.borderedProminent).controlSize(.large)
-                    }
-                }
-                .padding(32)
+    private func picture(_ g: GeometryProxy, wide: Bool) -> some View {
+        // 横着、手机的竖画面：铺满整个屏幕（刘海、底下的横条也算）；竖着看监控：画面在上面
+        let fill = wide || !cam, i = g.safeAreaInsets
+        let size = CGSize(width: g.size.width + (fill ? i.leading + i.trailing : 0),
+                          height: fill ? g.size.height + i.top + i.bottom : (g.size.width * 9 / 16).rounded())
+        return ZStack {
+            LivePicture(device, fit: true).scaleEffect(scale).offset(offset)
+            if !hasFrame {
+                StageNote(text: video.note.isEmpty ? "正在连…" : video.note, busy: video.running,
+                          retry: video.running ? nil : { LiveHub.shared.restart(device, sound: sound) })
             }
+            if let t = cams.blips[device.name] { Pill(text: t) } else if !video.tip.isEmpty { Pill(text: video.tip) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: size.width, height: size.height)
         .contentShape(Rectangle())
-        .gesture(magnify.simultaneously(with: pan))
-        .onTapGesture(count: 2) { withAnimation(.snappy) { resetZoom() } }
-        .onTapGesture { withAnimation(.easeInOut(duration: 0.2)) { chrome.toggle() } }
-        .ignoresSafeArea()
+        .gesture(magnify(size).simultaneously(with: pan(size)))
+        .onTapGesture(count: 2) { touched = Date(); withAnimation(.snappy) { scale > 1 ? reset() : zoom(2) } }
+        .onTapGesture {
+            withAnimation(.easeInOut(duration: 0.2)) { chrome.toggle() }
+            touched = Date()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("live-picture")
+        .position(x: g.size.width / 2 + (fill ? (i.trailing - i.leading) / 2 : 0),
+                  y: fill ? g.size.height / 2 + (i.bottom - i.top) / 2 : 72 + size.height / 2)
     }
 
-    private var magnify: some Gesture {
+    private func magnify(_ s: CGSize) -> some Gesture {
         MagnifyGesture()
-            .onChanged { v in scale = min(max(baseScale * v.magnification, 1), 6) }
-            .onEnded { _ in
-                baseScale = scale
-                if scale < 1.05 { withAnimation(.snappy) { resetZoom() } }
-            }
+            .onChanged { v in touched = Date(); scale = min(max(base * v.magnification, 1), 6); keep(s) }
+            .onEnded { _ in base = scale; from = offset; if scale < 1.05 { withAnimation(.snappy) { reset() } } }
     }
 
-    private var pan: some Gesture {
+    private func pan(_ s: CGSize) -> some Gesture {
         DragGesture()
             .onChanged { v in
-                guard scale > 1.05 else { return }
-                offset = CGSize(width: baseOffset.width + v.translation.width, height: baseOffset.height + v.translation.height)
+                guard scale > 1.02 else { return }
+                offset = CGSize(width: from.width + v.translation.width, height: from.height + v.translation.height)
+                keep(s)
             }
-            .onEnded { _ in baseOffset = offset }
+            .onEnded { _ in from = offset }
     }
 
-    private func resetZoom() {
-        scale = 1; baseScale = 1; offset = .zero; baseOffset = .zero
+    /// 别拖到画面外面去
+    private func keep(_ s: CGSize) {
+        let x = s.width * (scale - 1) / 2, y = s.height * (scale - 1) / 2
+        offset = CGSize(width: min(max(offset.width, -x), x), height: min(max(offset.height, -y), y))
     }
 
-    // MARK: 浮在上面的控制
+    private func zoom(_ k: CGFloat) { scale = k; base = k }
+    private func reset() { scale = 1; base = 1; offset = .zero; from = .zero }
 
-    private var controls: some View {
+    // MARK: 按钮
+
+    private func controls(_ size: CGSize, wide: Bool) -> some View {
+        ZStack {
+            VStack(spacing: 10) {
+                HStack(spacing: 10) {
+                    GlassButton("xmark", "退出全屏") { dismiss() }
+                    Text(device.title).font(.headline).foregroundStyle(.white).lineLimit(1)
+                        .shadow(color: .black.opacity(0.5), radius: 4)
+                    Spacer(minLength: 0)
+                    GlassButton(landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate", landscape ? "转成竖屏" : "转成横屏", action: turn)
+                    GlassButton("slider.horizontal.3", "画面设置") { settings = true }
+                    let on = sound && !video.muted
+                    GlassButton(on ? "speaker.wave.2.fill" : "speaker.slash.fill", on ? "静音" : "打开声音") { LiveHub.shared.toggleSound(device) }
+                }
+                if stats { HStack { numbers; Spacer(minLength: 0) } }
+                Spacer(minLength: 0)
+            }
+            .padding(.top, 14)
+            if wide {
+                if turns { pad(168).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading) }
+                keys(wide: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            } else {
+                VStack(spacing: 22) {
+                    Spacer(minLength: 0)
+                    if turns { pad(188); Spacer(minLength: 0) }
+                    keys(wide: false)
+                }
+                .padding(.top, cam ? 72 + size.width * 9 / 16 : 0)
+            }
+        }
+        .padding(.horizontal, 18).padding(.bottom, 14)
+        .simultaneousGesture(TapGesture().onEnded { touched = Date() })
+    }
+
+    private func pad(_ s: CGFloat) -> some View {
         VStack(spacing: 12) {
-            topBar
-            if showStats {
-                HStack { statsCard; Spacer() }
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-            Spacer()
-            if scale > 1.05 {
-                Text(String(format: "%.1f×  ·  双击还原", scale))
-                    .font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.white)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .glass(Capsule())
-            }
-            if !video.tip.isEmpty {
-                Text(video.tip)
-                    .font(.footnote).foregroundStyle(.white)
-                    .padding(.horizontal, 14).padding(.vertical, 8)
-                    .glass(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            }
-            bottomBar
+            Dial(device: device, jog: jog, size: s, dark: true)
+            GimbalStepPicker()
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 4)
-        .padding(.bottom, 8)
     }
 
-    private var topBar: some View {
-        HStack(spacing: 12) {
-            GlassCircleButton(symbol: "xmark", label: "关闭") { dismiss() }
-            VStack(alignment: .leading, spacing: 4) {
-                Text(device.title).font(.headline).foregroundStyle(.white).lineLimit(1)
-                HStack(spacing: 8) {
-                    livePill
-                    TimelineView(.periodic(from: startedAt, by: 1)) { ctx in
-                        Text(elapsed(ctx.date))
-                            .font(.caption.weight(.medium).monospacedDigit())
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
+    /// 灯、说话（或者截图）、截图（或者换镜头）
+    private func keys(wide: Bool) -> some View {
+        let lit = devices.status[device.name]?.torch == true
+        return HStack(alignment: .top, spacing: wide ? 18 : 0) {
+            LiveKey(symbol: lit ? device.lamp.on : device.lamp.off, text: device.lamp.name, lit: lit,
+                    busy: control.isPending("torch", on: device.name)) { torch() }
+                .disabled(!cam && lens == "front").opacity(!cam && lens == "front" ? 0.4 : 1)
+            if !wide { Spacer(minLength: 0) }
+            if talks { LiveTalk(device: device) } else { LiveKey(symbol: "camera.fill", text: "截图", big: true) { shot() } }
+            if !wide { Spacer(minLength: 0) }
+            if talks { LiveKey(symbol: "camera.fill", text: "截图") { shot() } }
+            else if !cam { LiveKey(symbol: "arrow.triangle.2.circlepath.camera", text: "换镜头") { switchLens(device, video, lens == "back" ? "front" : "back") } }
+            else if !wide { Color.clear.frame(width: 76, height: 1) }
+        }
+        .padding(.horizontal, wide ? 0 : 18)
+    }
+
+    private var numbers: some View {
+        let kb = Demo.on ? 1840 : video.kbps
+        let img = LivePicture.image(device, video, devices)
+        let rows: [(String, String)] = [
+            ("线路", Demo.on ? "Wi-Fi 直连" : video.route.isEmpty ? "—" : video.route),
+            ("编码", Demo.on ? "H.264" : video.codec.isEmpty ? "—" : video.codec),
+            ("画面", img.map { "\(Int($0.size.width * $0.scale))×\(Int($0.size.height * $0.scale))" } ?? "—"),
+            ("帧率", "\(Demo.on ? 14 : video.fps) 帧/秒"),
+            ("网速", kb >= 1000 ? String(format: "%.1f Mbps", Double(kb) / 1000) : "\(kb) kbps"),
+            ("缓冲", Demo.on ? "180 毫秒" : video.bufferMs > 0 ? "\(video.bufferMs) 毫秒" : sound ? "—" : "没开声音"),
+        ]
+        return TimelineView(.periodic(from: since, by: 1)) { t in
+            let s = max(0, Int(t.date.timeIntervalSince(since)))
+            Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
+                ForEach(rows + [("看了", String(format: "%d:%02d", s / 60, s % 60))], id: \.0) { r in
+                    GridRow { Text(r.0).foregroundStyle(.white.opacity(0.7)); Text(r.1).foregroundStyle(.white) }
                 }
             }
-            .padding(.horizontal, 14).padding(.vertical, 7)
-            .glass(Capsule())
-            Spacer()
-            GlassCircleButton(symbol: "chart.bar.xaxis", label: "画面数据", active: showStats) {
-                withAnimation(.snappy) { showStats.toggle() }
-            }
-            GlassCircleButton(symbol: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate",
-                              label: landscape ? "转竖屏" : "转横屏") {
-                landscape.toggle()
-                Orientation.set(landscape ? .landscape : .portrait, rotate: landscape ? .landscapeRight : .portrait)
-            }
+            .font(.footnote.monospacedDigit())
         }
-    }
-
-    private var livePill: some View {
-        HStack(spacing: 4) {
-            Image(systemName: "circle.fill").font(.system(size: 6))
-                .symbolEffect(.pulse, isActive: isLive)
-            Text(isLive ? "直播" : "连接中")
-        }
-        .font(.caption2.weight(.bold))
-        .foregroundStyle(.white)
-        .padding(.horizontal, 7).padding(.vertical, 3)
-        .background(isLive ? Color(uiColor: .systemRed) : Color(uiColor: .systemGray), in: Capsule())
-    }
-
-    private func elapsed(_ now: Date) -> String {
-        let s = max(0, Int(now.timeIntervalSince(startedAt)))
-        return s >= 3600 ? String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
-                         : String(format: "%02d:%02d", s / 60, s % 60)
-    }
-
-    /// 画面数据（像控制台的监视窗）
-    private var statsCard: some View {
-        let rows: [(String, String)] = Demo.on
-            ? [("线路", "Wi-Fi 直连"), ("编码", "H.264"), ("帧率", "14 帧/秒"), ("码率", "512 kbps"), ("缓冲", "180 ms")]
-            : [("线路", video.route.isEmpty ? "—" : video.route),
-               ("编码", video.codec.isEmpty ? "—" : video.codec),
-               ("帧率", "\(video.fps) 帧/秒"),
-               ("码率", video.kbps > 0 ? "\(video.kbps) kbps" : "—"),
-               ("缓冲", video.bufferMs > 0 ? "\(video.bufferMs) ms" : (sound ? "—" : "没开声音"))]
-        return Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
-            ForEach(Array(rows.enumerated()), id: \.offset) { item in
-                GridRow {
-                    Text(item.element.0).foregroundStyle(.white.opacity(0.6))
-                    Text(item.element.1).foregroundStyle(.white)
-                }
-            }
-        }
-        .font(.caption.monospacedDigit())
         .padding(.horizontal, 14).padding(.vertical, 12)
-        .glass(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .glass(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .allowsHitTesting(false)
     }
 
-    private var bottomBar: some View {
-        HStack(spacing: 2) {
-            if sound {
-                barButton(video.muted ? "speaker.slash.fill" : "speaker.wave.2.fill", video.muted ? "打开声音" : "静音") {
-                    video.muted.toggle()
-                }
-            } else {
-                barButton("speaker.slash", isCamera ? "开声音" : "开声音（会重新连接）") { sound = true; applySound() }
-            }
-            if isBell {
-                barButton(torch ? "lightbulb.max.fill" : "lightbulb", "补光灯", on: torch, onColor: Color(uiColor: .systemYellow)) {
-                    bellTorch()
-                }
-            } else {
-                barButton(isCamera ? "moon.stars.fill" : (torch ? "flashlight.on.fill" : "flashlight.off.fill"),
-                          isCamera ? "夜视" : "手电", on: torch, onColor: isCamera ? Color(uiColor: .systemIndigo) : Color(uiColor: .systemYellow),
-                          disabled: !isCamera && lens == "front") {
-                    torch.toggle()
-                    if video.running {
-                        video.adjust(["torch": torch])
-                    } else if !Demo.on {
-                        let on = torch
-                        Task { await RemoteControl.shared.send("torch", to: device.name, on: on) }
-                    }
-                    devices.setTorch(torch, for: device.name)
-                    show(torch ? (isCamera ? "夜视红外开了" : "手电开了") : (isCamera ? "夜视红外关了" : "手电关了"))
-                }
-            }
-            barButton("camera.viewfinder", "截图", big: true) { capture() }
-            if !isCamera {
-                barButton("arrow.triangle.2.circlepath.camera", "换镜头") {
-                    lens = lens == "back" ? "front" : "back"
-                    if lens == "front" { torch = false }
-                    video.adjust(["lens": lens])
-                }
-            }
-            barButton("slider.horizontal.3", "画面设置") { settings = true }
-        }
-        .padding(.horizontal, 8).padding(.vertical, 6)
-        .glass(Capsule())
-    }
-
-    private func barButton(_ symbol: String, _ label: String, on: Bool = false, onColor: Color = .white,
-                           big: Bool = false, disabled: Bool = false, _ action: @escaping () -> Void) -> some View {
-        Button {
-            Haptics.tap(); action()
-        } label: {
-            Image(systemName: symbol)
-                .font(.system(size: big ? 24 : 19, weight: .semibold))
-                .foregroundStyle(on ? Color.black : Color.white)
-                .frame(width: big ? 60 : 52, height: big ? 60 : 52)
-                .background { if on { Circle().fill(onColor) } }
-                .contentShape(Circle())
-        }
-        .buttonStyle(PressStyle())
-        .disabled(disabled)
-        .opacity(disabled ? 0.4 : 1)
-        .accessibilityLabel(label)
-    }
-
-    // MARK: 设置（底部弹出）
-
-    private var settingsSheet: some View {
-        NavigationStack {
-            Form {
-                if isCamera {
-                    Section {
-                        Toggle("声音", isOn: soundBinding)
-                    } footer: {
-                        Text("监控的清晰度和帧率是固定的（1280×720，大约 14 帧/秒）。")
-                    }
-                } else {
-                    Section("镜头") {
-                        Picker("镜头", selection: $lens) {
-                            Text("后置").tag("back")
-                            Text("前置").tag("front")
-                        }
-                        .pickerStyle(.segmented)
-                        .onChange(of: lens) {
-                            if lens == "front" { torch = false }
-                            video.adjust(["lens": lens])
-                        }
-                    }
-                    Section("画面") {
-                        Picker("清晰度", selection: $width) {
-                            ForEach([320, 480, 640, 960], id: \.self) { w in Text(widthName(w)).tag(w) }
-                        }
-                        .onChange(of: width) { video.adjust(["width": width]) }
-                        slider("画质", "\(Int(quality))", $quality, 20...85, 5) { video.adjust(["quality": Int(quality)]) }
-                        Stepper("帧率 \(fps) 帧/秒", value: $fps, in: 1...15)
-                            .onChange(of: fps) { video.adjust(["fps": fps]) }
-                        slider("亮度", exposure == 0 ? "自动" : String(format: "%+.1f", exposure), $exposure, -1...1, 0.1) {
-                            video.adjust(["exposure": exposure])
-                        }
-                        slider("变焦", "\(Int(zoom * 100))%", $zoom, 0...1, 0.05) { video.adjust(["zoom": zoom]) }
-                    }
-                    Section("显示") {
-                        Toggle("上下翻转", isOn: $flip).onChange(of: flip) { video.adjust(["flip": flip]) }
-                        Toggle("印日期时间", isOn: $stamp).onChange(of: stamp) { video.adjust(["stamp": stamp]) }
-                    }
-                    Section {
-                        Toggle("声音", isOn: soundBinding)
-                        Toggle("兼容模式（JPEG）", isOn: $compat)
-                            .onChange(of: compat) { video.adjust(["codec": compat ? "jpeg" : "h264"]) }
-                    } footer: {
-                        Text("声音和画面同步，按网络情况自动缓冲 0.1～0.6 秒，改了会重新连接（监控不用）。兼容模式费流量、没那么流畅，H.264 画面不对时才用。")
-                    }
-                }
-            }
-            .navigationTitle("画面设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { settings = false } } }
-        }
-        .presentationDetents([.medium, .large])
-    }
-
-    private var soundBinding: Binding<Bool> {
-        Binding(get: { sound }, set: { v in sound = v; applySound() })
-    }
-
-    private func widthName(_ w: Int) -> String { [320: "流畅", 480: "标准", 640: "高清", 960: "超清"][w] ?? "\(w)" }
-
-    private func slider(_ title: String, _ value: String, _ v: Binding<Double>, _ range: ClosedRange<Double>,
-                        _ step: Double, _ done: @escaping () -> Void) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(value).foregroundStyle(Theme.muted).monospacedDigit()
-            }
-            Slider(value: v, in: range, step: step) { editing in if !editing { done() } }
-        }
-    }
-
-    // MARK: 开始、结束、截图
+    // MARK: 做事
 
     private func start() {
-        startedAt = Date()
+        since = Date()
         Orientation.set(.landscape, rotate: .landscapeRight)
-        guard !Demo.on, !holding else { return }
+        guard !holding else { return }
         holding = true
         LiveHub.shared.acquire(device, .full)
-    }
-
-    private func restart() {
-        guard !Demo.on else { return }
-        LiveHub.shared.restart(device, sound: sound)
-    }
-
-    /// 开关声音（监控不用重新连）
-    private func applySound() {
-        guard !Demo.on else { return }
-        LiveHub.shared.setSound(device, sound)
+        Task { await cams.load(device) }
     }
 
     private func finish() {
@@ -382,48 +222,158 @@ struct LiveView: View {
         if holding { holding = false; LiveHub.shared.release(device, .full) }
     }
 
-    private func capture() {
-        guard let img = frame else { show("还没有画面"); return }
-        Haptics.medium()
+    private func turn() {
+        landscape.toggle()
+        reset()
+        Orientation.set(landscape ? .landscape : .portrait, rotate: landscape ? .landscapeRight : .portrait)
+    }
+
+    private func shot() {
+        guard LiveHub.shared.capture(device) else { return }
         flash = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { withAnimation(.easeOut(duration: 0.3)) { flash = false } }
-        if !Demo.on {
-            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
-            devices.setSnapshot(img, for: device.name)
-            EventStore.shared.add(target: device.name, action: "video", text: "实时画面截图（已存到相册）", outcome: .ok, image: img)
-        }
-        show("已存到相册")
     }
 
-    /// 门铃的补光灯：发给桥接，回 ok 才算开 / 关了；切完画面会断 2～3 秒，桥接会重新叫门铃推流
-    private func bellTorch() {
-        guard !Demo.on else { torch.toggle(); return }
-        let on = !torch
-        let rc = RemoteControl.shared
-        guard !rc.isPending("torch", on: device.name) else { return }
-        show(on ? "正在开补光灯…" : "正在关补光灯…")
-        Task {
-            guard await rc.send("torch", to: device.name, on: on, wait: 30),
-                  (rc.reply("torch", from: device.name)?["ok"] as? Bool) ?? true else {
-                show("补光灯没切成，看「记录」里桥接回的话")
-                return
-            }
-            torch = on
+    private func torch() {
+        // 手机的手电：直播占着相机，走直播的调参数
+        if !cam, video.running {
+            let on = devices.status[device.name]?.torch != true
+            video.adjust(["torch": on])
             devices.setTorch(on, for: device.name)
-            let text = (rc.reply("torch", from: device.name)?["text"] as? String) ?? ""
-            if text.contains("下次") {
-                show(text.split(separator: "\n").first.map(String.init) ?? text)
-            } else {
-                video.expectBlip()
-                show(on ? "补光灯开了，画面会顿一下" : "补光灯关了，画面会顿一下")
-            }
+        } else { Task { await cams.toggleTorch(device) } }
+    }
+}
+
+@MainActor
+private func switchLens(_ d: Device, _ v: RemoteVideo, _ to: String) {
+    UserDefaults.standard.set(to, forKey: "liveLens")
+    if to == "front" { DeviceStore.shared.setTorch(false, for: d.name) }
+    v.adjust(["lens": to])
+}
+
+/// 全屏底下的圆按钮，下面写着字
+private struct LiveKey: View {
+    let symbol: String
+    let text: String
+    var lit = false
+    var busy = false
+    var big = false
+    let action: () -> Void
+
+    var body: some View {
+        Button { Haptics.tap(); action() } label: {
+            LiveKeyLabel(symbol: symbol, text: text, lit: lit, busy: busy, size: big ? 84 : 64, solid: big)
         }
+        .buttonStyle(PressStyle())
+        .accessibilityLabel(text)
+        .accessibilityAddTraits(lit ? .isSelected : [])
+    }
+}
+
+private struct LiveKeyLabel: View {
+    let symbol: String
+    let text: String
+    var lit = false
+    var busy = false
+    var size: CGFloat = 64
+    var solid = false
+
+    var body: some View {
+        VStack(spacing: 8) {
+            ZStack {
+                if lit { Circle().fill(.white) } else if solid { Circle().fill(Theme.fill) } else { Color.clear.glass(Circle(), interactive: true) }
+                if busy { ProgressView().tint(lit ? Theme.fill : .white) }
+                else { Image(systemName: symbol).font(.system(size: size * 0.36, weight: .semibold)).foregroundStyle(lit ? Color(uiColor: UIColor(hex: 0x0b62e4)) : .white) }
+            }
+            .frame(width: size, height: size)
+            Text(text).font(.footnote.weight(.semibold)).foregroundStyle(.white).shadow(color: .black.opacity(0.6), radius: 3)
+        }
+        .frame(minWidth: 76)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct LiveTalk: View {
+    let device: Device
+    @ObservedObject private var talk = TalkController.shared
+    init(device: Device) { self.device = device }
+    var body: some View {
+        LiveKeyLabel(symbol: talk.phase == .talking ? "waveform" : "mic.fill", text: talk.title,
+                     busy: talk.phase == .connecting || talk.phase == .stopping, size: 84, solid: true)
+            .background(alignment: .top) {
+                Circle().fill(Theme.accent.opacity(0.45)).frame(width: 84, height: 84).scaleEffect(1 + CGFloat(talk.level) * 0.5)
+            }
+            .modifier(HoldToTalk(device: device))
+    }
+}
+
+// MARK: 画面设置
+
+struct LiveSettings: View {
+    let device: Device
+    @ObservedObject private var video: RemoteVideo
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("liveFps") private var fps = 10
+    @AppStorage("liveWidth") private var width = 480
+    @AppStorage("liveQuality") private var quality = 50.0
+    @AppStorage("liveSound") private var sound = true
+    @AppStorage("liveLens") private var lens = "back"
+    @AppStorage("liveStats") private var stats = false
+    @AppStorage("remoteVideoCompat") private var compat = false
+    @AppStorage("remoteVideoFlip") private var flip = false
+    @AppStorage("remoteVideoStamp") private var stamp = true
+    @State private var exposure = 0.0
+    @State private var zoom = 0.0
+
+    init(device: Device) { self.device = device; video = LiveHub.shared.video(device.name) }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 18) {
+                    if device.kind != .camera { phone }
+                    Card {
+                        SwitchRow(title: "声音", on: sound) { v in
+                            sound = v
+                            if v { video.muted = false }
+                            LiveHub.shared.setSound(device, v)
+                        }
+                        SwitchRow(title: "显示网速和线路", on: stats) { stats = $0 }
+                        if device.kind != .camera {
+                            SwitchRow(title: "兼容模式", on: compat) { v in compat = v; video.adjust(["codec": v ? "jpeg" : "h264"]) }
+                        }
+                    }
+                    Text("两个手指捏合能放大，点两下还原。" + (device.kind == .camera ? "" : "改声音会重新连一下。画面花了、不动的时候再开兼容模式，它更费流量。"))
+                        .font(.footnote).foregroundStyle(Theme.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+            }
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationTitle("画面设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
     }
 
-    private func show(_ s: String) {
-        withAnimation(.snappy) { toast = s }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-            if toast == s { withAnimation(.easeOut) { toast = "" } }
+    @ViewBuilder private var phone: some View {
+        SetGroup(title: "镜头") {
+            Row { Seg(options: [("back", "后置"), ("front", "前置")], value: lens, wide: true) { switchLens(device, video, $0) } }
+        }
+        SetGroup(title: "画面") {
+            Row {
+                Seg(options: [(320, "流畅"), (480, "标准"), (640, "高清"), (960, "超清")], value: width, wide: true) { width = $0; video.adjust(["width": $0]) }
+            }
+            SliderRow(title: "画质", value: quality, range: 20...85) { quality = $0; video.adjust(["quality": Int($0)]) }
+            SliderRow(title: "帧率", value: Double(fps), range: 1...15, step: 1, unit: " 帧/秒") { fps = Int($0); video.adjust(["fps": Int($0)]) }
+            SliderRow(title: "亮度", value: exposure, range: -1...1, step: 0.1, show: { abs($0) < 0.05 ? "自动" : String(format: "%+.1f", $0) }) {
+                exposure = $0; video.adjust(["exposure": $0])
+            }
+            SliderRow(title: "变焦", value: zoom, range: 0...1, step: 0.05, show: { "\(Int(($0 * 100).rounded()))%" }) { zoom = $0; video.adjust(["zoom": $0]) }
+        }
+        SetGroup(title: "显示") {
+            SwitchRow(title: "上下翻转", on: flip) { flip = $0; video.adjust(["flip": $0]) }
+            SwitchRow(title: "印日期时间", on: stamp) { stamp = $0; video.adjust(["stamp": $0]) }
         }
     }
 }

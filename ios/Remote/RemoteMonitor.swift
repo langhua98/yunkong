@@ -1,10 +1,11 @@
-import AVKit
-import SwiftUI
+import Combine
+import Foundation
 import UIKit
 
 // 移动侦测（被控端是安卓 0.8+）：开关、灵敏度、只看哪块区域、录多久、Telegram 提醒、备份；看录好的事件、回放、存相册。
 // 侦测在安卓手机上跑，录像先存在那台手机上，再慢慢备份到云盘；这边只是发指令（即时信箱）、看结果。
-// 声音监听（安卓 0.41+）：平时只听不录，有声音才录一段（只有声音，.wav），和录像放在同一个列表里。设置在移动侦测的设置下面。
+// 声音监听（安卓 0.41+）：平时只听不录，有声音才录一段（只有声音，.wav），和录像放在同一个列表里。
+// 首页、动态、设备页看的是同一份列表（App/Records.swift 的 RecordHub）；设置页在 App/MonitorSettings.swift。
 
 struct MonitorEvent: Identifiable {
     let name: String
@@ -63,13 +64,17 @@ final class RemoteMonitor: ObservableObject {
 
     private(set) var target = ""
 
+    @Published private(set) var listed = false   // 列表问到过
+    @Published private(set) var failed = false   // 最近一次没问到
+    private var askedAt = Date.distantPast
+    private var asking: Task<Bool, Never>?
+    private var askingMore = false
+    private var recalled = false
+
     func use(_ t: String) { if t != target { target = t; loaded = false; events = [] } }
 
     /// 演示模式（截图用）：放几段假的录像
-    func demo(_ list: [MonitorEvent]) { events = list; loaded = true }
-
-    /// 只看列表、不问状态的地方（门口记录）：列表拉到了就算读好了
-    func markLoaded() { loaded = true }
+    func demo(_ list: [MonitorEvent]) { events = list.sorted { $0.at > $1.at }; loaded = true; listed = true }
 
     /// 发一条指令，等回执（即时信箱）。
     func call(_ action: String, _ extra: [String: Any] = [:], wait: Int = 30) async -> [String: Any]? {
@@ -97,7 +102,7 @@ final class RemoteMonitor: ObservableObject {
             note = "云盘连不上，走的备用通道"
             if let r = await RemoteBackup.wait(info, id: id, since: sent,
                                                deadline: Date().addingTimeInterval(TimeInterval(wait) + RemoteBackup.extraWait)) { return r }
-            note = "备用通道等不到回执：确认对方开着待命、是安卓 0.31 以上"
+            note = "云盘连不上，走备用通道也没等到它回话"
             return nil
         }
         let deadline = Date().addingTimeInterval(TimeInterval(wait))
@@ -106,7 +111,7 @@ final class RemoteMonitor: ObservableObject {
             if let r = (try? await cf.relayWait(RemoteBox.receipt(dev, id), seconds: left))?.first { return r }
             try? await Task.sleep(nanoseconds: 300_000_000)
         }
-        note = "等不到回执：确认对方开着待命、是安卓 0.8 以上"
+        note = DeviceStore.shared.device(dev)?.kind == .camera ? "家里电脑没回话" : "它没回话：看看那台手机开着没有、联网没有"
         return nil
     }
 
@@ -214,15 +219,95 @@ final class RemoteMonitor: ObservableObject {
         return p.joined(separator: " · ")
     }
 
-    func loadEvents(more: Bool = false) async {
+    // MARK: 列表
+
+    /// 先把上次看到的几条摆出来，不用等
+    func recall() {
+        guard !recalled, !Demo.on else { return }
+        recalled = true
+        guard events.isEmpty, let d = try? Data(contentsOf: feedURL),
+              let list = (try? JSONSerialization.jsonObject(with: d)) as? [[String: Any]] else { return }
+        events = Self.parse(list)
+    }
+
+    /// 太久没问了才问一次最新的；正在问就等那一次
+    @discardableResult
+    func fresh(_ maxAge: TimeInterval = 45) async -> Bool {
+        guard !Demo.on else { return true }
+        recall()
+        if let t = asking { return await t.value }
+        guard Date().timeIntervalSince(askedAt) >= maxAge else { return !failed }
+        return await loadEvents()
+    }
+
+    @discardableResult
+    func loadEvents(more: Bool = false) async -> Bool {
+        guard !Demo.on else { return true }
+        if more {
+            guard !askingMore else { return false }
+            askingMore = true; defer { askingMore = false }
+            return await ask(more: true)
+        }
+        if let t = asking { return await t.value }
+        let t = Task { await self.ask(more: false) }   // 页面关了也问完，别的页还要用
+        asking = t
+        let ok = await t.value
+        asking = nil
+        return ok
+    }
+
+    private func ask(more: Bool) async -> Bool {
         inflight += 1; defer { inflight -= 1 }
         var extra: [String: Any] = ["limit": 30]
         if more, let last = events.last { extra["before"] = last.name }
-        guard let r = await call("events", extra), let list = r["events"] as? [[String: Any]] else { return }
-        let got = Self.parse(list)
-        events = more ? events + got : got
-        moreEvents = (r["more"] as? Bool) ?? (got.count >= 30)
-        if !more { note = "" }
+        let r = await call("events", extra)
+        askedAt = Date()
+        guard let r, let list = r["events"] as? [[String: Any]] else {
+            failed = true
+            if let r { note = (r["text"] as? String) ?? "对方没给列表" }
+            return false
+        }
+        failed = false
+        let got = Self.merge(old: events, page: Self.parse(list), older: more,
+                             hasMore: (r["more"] as? Bool) ?? (list.count >= 30))
+        events = got.events
+        if let m = got.more { moreEvents = m }
+        listed = true
+        note = ""
+        if !more { keep(list) }
+        return true
+    }
+
+    /// 新的一页并进来：以前翻出来的还留着；这页管到的时间里对方没有的就是删掉了。
+    /// 返回的 more 是 nil：后面还有没有更早的，还按以前知道的算
+    nonisolated static func merge(old: [MonitorEvent], page: [MonitorEvent], older: Bool,
+                                  hasMore: Bool) -> (events: [MonitorEvent], more: Bool?) {
+        let names = Set(page.map(\.name))
+        var rest: [MonitorEvent] = []
+        if older {
+            rest = old.filter { !names.contains($0.name) }
+        } else if hasMore, let end = page.map(\.at).min() {
+            rest = old.filter { $0.at < end && !names.contains($0.name) }
+        }
+        let all = (page + rest).sorted { $0.at > $1.at }
+        return (all, older || rest.isEmpty ? hasMore : nil)
+    }
+
+    /// 一页页往前翻，翻到这个时间为止
+    func back(to day: Date, pages: Int = 6) async {
+        var left = pages
+        while left > 0, moreEvents, let last = events.last, last.at > day {
+            left -= 1
+            guard await loadEvents(more: true) else { return }
+        }
+    }
+
+    private var feedURL: URL { Storage.folder("feed").appendingPathComponent(Storage.safe(target) + ".json") }
+
+    private func keep(_ list: [[String: Any]]) {
+        guard let d = try? JSONSerialization.data(withJSONObject: Array(list.prefix(12))) else { return }
+        let url = feedURL
+        Task.detached { try? d.write(to: url, options: .atomic) }
     }
 
     /// 重新拉最新一页，找同一段（看它传上云盘没有），顺便更新列表里的这一条
@@ -233,11 +318,11 @@ final class RemoteMonitor: ObservableObject {
         return new
     }
 
-    private static func parse(_ list: [[String: Any]]) -> [MonitorEvent] {
+    nonisolated static func parse(_ list: [[String: Any]]) -> [MonitorEvent] {
         list.map { o -> MonitorEvent in
             let thumb = (o["thumb"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { UIImage(data: $0) }
             let at = Date(timeIntervalSince1970: ((o["at"] as? NSNumber)?.doubleValue ?? 0) / 1000)
-            return MonitorEvent(name: (o["name"] as? String) ?? "", at: at, dur: (o["dur"] as? Int) ?? 0,
+            return MonitorEvent(name: (o["name"] as? String) ?? "", at: at, dur: (o["dur"] as? NSNumber)?.intValue ?? 0,
                                 motions: (o["motions"] as? Int) ?? 1, video: (o["video"] as? Bool) ?? false,
                                 uploaded: (o["uploaded"] as? String) ?? "", size: (o["size"] as? Int) ?? 0,
                                 labels: (o["labels"] as? String) ?? "", sound: (o["sound"] as? Bool) ?? false, thumb: thumb)
@@ -325,10 +410,14 @@ final class RemoteMonitor: ObservableObject {
         return local
     }
 
-    func delete(_ e: MonitorEvent) async {
-        guard let r = await call("event_delete", ["name": e.name]) else { return }
-        note = (r["text"] as? String) ?? ""
-        if (r["ok"] as? Bool) == true { events.removeAll { $0.name == e.name } }
+    @discardableResult
+    func delete(_ e: MonitorEvent) async -> Bool {
+        if Demo.on { events.removeAll { $0.name == e.name }; return true }
+        guard let r = await call("event_delete", ["name": e.name]) else { return false }
+        guard (r["ok"] as? Bool) == true else { note = (r["text"] as? String) ?? "没删掉"; return false }
+        note = ""
+        events.removeAll { $0.name == e.name }
+        return true
     }
 
     /// 让对方拍一张（相机开着时从画面截），框选区域用。
@@ -342,421 +431,5 @@ final class RemoteMonitor: ObservableObject {
         }
         note = (r["text"] as? String) ?? "没拿到画面"
         return nil
-    }
-}
-
-struct RemoteMonitorView: View {
-    let target: String
-    @StateObject private var m = RemoteMonitor()
-    @State private var playing: URL?
-    @State private var playingEvent: MonitorEvent?
-    @State private var editingRegions = false
-
-    private let widths = [480, 640, 960]
-    private func widthName(_ w: Int) -> String { [480: "标准", 640: "高清", 960: "超清"][w] ?? "\(w)" }
-
-    var body: some View {
-        Form {
-            Section {
-                Toggle(isOn: Binding(get: { m.on }, set: { v in Haptics.tap(); Task { await m.save(turnOn: v) } })) {
-                    Label("移动侦测", systemImage: "figure.walk.motion").foregroundStyle(Theme.orangeText)
-                }
-                .disabled(!m.loaded)
-                if !m.statusLine.isEmpty { Text(m.statusLine).font(.footnote).foregroundStyle(Theme.muted) }
-                if !m.telegram.isEmpty { Text("Telegram：\(m.telegram)").font(.footnote).foregroundStyle(Theme.muted) }
-                if !m.backup.isEmpty { Text("备份：\(m.backup)").font(.footnote).foregroundStyle(Theme.muted) }
-                if !m.engineLine.isEmpty { Text("侦测：\(m.engineLine)").font(.footnote).foregroundStyle(Theme.muted) }
-                if !m.note.isEmpty { Text(m.note).font(.footnote).foregroundStyle(Theme.orangeText) }
-                if m.busy { ProgressView() }
-            } footer: {
-                Text("检测在那台安卓手机上跑：有动静就录（包括动静前几秒），先存在那台手机上，再慢慢备份到云盘，同时发 Telegram 提醒。安卓 0.12 以上还会认出动的是什么（人、猫、狗、车…），写在提醒和列表里，截图上框出来。那台手机要一直插着电。")
-            }
-            .listRowBackground(Theme.card)
-
-            Section("设置") {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("灵敏度 \(Int(m.sensitivity))（越大越灵敏，误报多就调小）").font(.footnote).foregroundStyle(Theme.muted)
-                    Slider(value: $m.sensitivity, in: 1...100, step: 1)
-                }
-                Button { editingRegions = true } label: {
-                    Label(m.regions.isEmpty ? "只看画面的一部分…（现在看整个画面）" : "只看 \(m.regions.count) 个区域…", systemImage: "viewfinder")
-                }
-                Toggle(isOn: $m.eco) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("省电侦测")
-                        Text(m.eco
-                             ? "没动静时相机每秒只看 4 帧、不录像，有动静才开始录（动静前只留几张画面，最多 3 秒）。安卓 0.14 以上。"
-                             : "编码器一直开着，能录到动静前 \(m.pre) 秒，但费电得多，要一直插着电。")
-                            .font(.footnote).foregroundStyle(Theme.muted)
-                    }
-                }
-                if m.eco && m.hasEngine {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Picker("侦测引擎", selection: $m.engine) {
-                            Text("Kotlin 基准").tag("kotlin")
-                            Text("C++ 省电").tag("native")
-                            Text("两个对比").tag("ab")
-                        }.pickerStyle(.segmented)
-                        Text(m.engine == "native"
-                             ? "C++ 超低功耗版：没动静时每秒只看 2 帧，有变化升到 4 帧、连续 3 帧才算，误报少。安卓 0.29 以上。"
-                             : m.engine == "ab"
-                             ? "两个引擎看同一帧，按 C++ 的结果录像，状态里记下两个哪里不一样（用来比漏检和误报）。"
-                             : "原来的版本：没动静时每秒看 4 帧、连续 2 帧算动。")
-                            .font(.footnote).foregroundStyle(Theme.muted)
-                    }
-                }
-                Stepper(m.eco ? "动静前留 \(min(m.pre, 3)) 秒画面" : "动静前录 \(m.pre) 秒", value: $m.pre, in: 0...10)
-                Stepper("动静停了再录 \(m.post) 秒", value: $m.post, in: 5...120, step: 5)
-                Toggle("录声音", isOn: $m.audio)
-                Toggle("Telegram 提醒（带截图）", isOn: $m.notify)
-                if m.notify {
-                    Toggle(isOn: $m.people) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("只在认出人时提醒")
-                            Text(m.objects.isEmpty
-                                 ? "那台手机的安装包不带识别模型（或版本低于 0.12），开了也照常提醒"
-                                 : "猫、狗、车这些照样录，只是不发提醒")
-                                .font(.footnote).foregroundStyle(Theme.muted)
-                        }
-                    }
-                    Stepper("两次提醒至少隔 \(m.cooldown) 分钟", value: $m.cooldown, in: 0...60)
-                }
-                Toggle("慢慢备份到云盘", isOn: $m.upload)
-                Picker("镜头", selection: $m.lens) {
-                    Text("后置").tag("back")
-                    Text("前置").tag("front")
-                }.pickerStyle(.segmented)
-                Picker("清晰度", selection: $m.width) {
-                    ForEach(widths, id: \.self) { w in Text(widthName(w)).tag(w) }
-                }.pickerStyle(.segmented)
-                Button {
-                    Haptics.tap()
-                    Task { await m.save() }
-                } label: { Label("保存设置", systemImage: "checkmark.circle").foregroundStyle(Theme.orangeText) }
-                .disabled(!m.loaded)
-            }
-            .listRowBackground(Theme.card)
-
-            Section {
-                Toggle(isOn: Binding(get: { m.sound }, set: { v in Haptics.tap(); Task { await m.save(soundOn: v) } })) {
-                    Label("声音监听", systemImage: "ear").foregroundStyle(Theme.orangeText)
-                }
-                .disabled(!m.loaded || !m.hasSound)
-                if m.loaded && !m.hasSound {
-                    Text("那台手机的小橘遥控要更新到安卓 0.41 以上才有声音监听。").font(.footnote).foregroundStyle(Theme.muted)
-                }
-                if !m.soundLine.isEmpty { Text(m.soundLine).font(.footnote).foregroundStyle(Theme.muted) }
-                if m.hasSound {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("灵敏度 \(Int(m.soundSens))（越大越灵敏，老是乱录就调小）").font(.footnote).foregroundStyle(Theme.muted)
-                        Slider(value: $m.soundSens, in: 1...100, step: 1)
-                    }
-                    Stepper("有声音前留 \(m.soundPre) 秒", value: $m.soundPre, in: 0...10)
-                    Stepper("安静 \(m.soundPost) 秒后停", value: $m.soundPost, in: 5...120, step: 5)
-                    Toggle(isOn: $m.soundNotify) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Telegram 提醒")
-                            Text("录到一段就发一句话（不带录音），两次至少隔 \(m.cooldown) 分钟，和移动侦测的提醒分开算。")
-                                .font(.footnote).foregroundStyle(Theme.muted)
-                        }
-                    }
-                    Button {
-                        Haptics.tap()
-                        Task { await m.save() }
-                    } label: { Label("保存声音监听设置", systemImage: "checkmark.circle").foregroundStyle(Theme.orangeText) }
-                    .disabled(!m.loaded)
-                }
-            } header: {
-                Text("声音监听")
-            } footer: {
-                Text("平时只听不录：那台手机的麦克风一直开着，只算音量。有声音才录一段（只录声音，不开相机），录好的在下面「录好的」里，带喇叭图标，一样慢慢备份到云盘。冰箱、风扇这种一直响的声音，响一会儿就不算了。和移动侦测各开各的。麦克风一直开着比较费电，那台手机要一直插着电。")
-            }
-            .listRowBackground(Theme.card)
-
-            Section("录好的") {
-                if m.events.isEmpty {
-                    Text(m.loaded ? "还没有" : "…").foregroundStyle(Theme.muted)
-                }
-                ForEach(m.events) { e in
-                    Button {
-                        guard m.opening.isEmpty else { return }
-                        Haptics.tap()
-                        Task { if let u = await m.open(e) { playing = u; playingEvent = e } }
-                    } label: { row(e) }
-                    .swipeActions {
-                        Button(role: .destructive) { Task { await m.delete(e) } } label: { Label("删", systemImage: "trash") }
-                    }
-                }
-                if !m.opening.isEmpty || (!m.note.isEmpty && !m.events.isEmpty) {
-                    // 进度和出错的原因也写在列表这里（上面那行要滚回顶部才看得到）
-                    Text(m.note.isEmpty ? "打开中…" : m.note).font(.footnote).foregroundStyle(Theme.orangeText)
-                }
-                if m.moreEvents {
-                    Button("更早的…") { Task { await m.loadEvents(more: true) } }
-                }
-            }
-            .listRowBackground(Theme.card)
-        }
-        .scrollContentBackground(.hidden)
-        .background(Theme.bg)
-        .navigationTitle("移动侦测")
-        .navigationBarTitleDisplayMode(.inline)
-        .refreshable { await m.refresh(); await m.loadEvents() }
-        .task {
-            m.use(target)
-            // 状态和列表同时问（以前一个问完再问另一个，列表要多等一个来回）
-            async let st: Void = m.refresh()
-            async let ev: Void = m.loadEvents()
-            _ = await (st, ev)
-        }
-        .sheet(item: Binding(get: { playing.map { PlayItem(url: $0) } }, set: { playing = $0?.url })) { item in
-            MonitorPlayer(url: item.url, fallback: {
-                // 中转放不了：改从云盘整段下
-                guard let e = playingEvent else { return nil }
-                return await m.fetch(e, viaRelay: false)
-            })
-        }
-        .sheet(isPresented: $editingRegions) {
-            RegionEditor(monitor: m)
-        }
-    }
-
-    private func row(_ e: MonitorEvent) -> some View {
-        HStack(spacing: 10) {
-            if let t = e.thumb {
-                Image(uiImage: t).resizable().scaledToFill().frame(width: 64, height: 48).clipped()
-                    .clipShape(RoundedRectangle(cornerRadius: 6))
-            } else if e.sound {
-                RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.3)).frame(width: 64, height: 48)
-                    .overlay { Image(systemName: "waveform").font(.title3).foregroundStyle(Theme.orangeText) }
-            } else {
-                RoundedRectangle(cornerRadius: 6).fill(Color.black.opacity(0.3)).frame(width: 64, height: 48)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Self.time.string(from: e.at)).foregroundStyle(Theme.text)
-                if !e.labels.isEmpty {
-                    Text(e.labels).font(.footnote.weight(.semibold)).foregroundStyle(Theme.orangeText)
-                }
-                Text(e.sound ? "声音 · \(e.dur / 1000) 秒" : e.video ? "\(e.dur / 1000) 秒 · 动了 \(e.motions) 次" : "只有截图")
-                    .font(.footnote).foregroundStyle(Theme.muted)
-            }
-            Spacer()
-            if m.opening == e.name { ProgressView() }
-            else if !e.uploaded.isEmpty { Image(systemName: "icloud.fill").foregroundStyle(Theme.muted) }
-        }
-    }
-
-    private static let time: DateFormatter = { let f = DateFormatter(); f.dateFormat = "M月d日 HH:mm:ss"; return f }()
-}
-
-struct PlayItem: Identifiable {
-    let url: URL
-    var id: String { url.path }
-}
-
-/// 放一段录音（声音监听录的 .wav）：打开就放，可以拖进度。
-private struct SoundClipPlayer: View {
-    let url: URL
-    @State private var player: AVPlayer?
-
-    var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "waveform").font(.system(size: 56)).foregroundStyle(Theme.orangeText)
-            Text(url.deletingPathExtension().lastPathComponent).font(.footnote).foregroundStyle(Theme.muted)
-            if let player {
-                VideoPlayer(player: player).frame(height: 96).clipShape(RoundedRectangle(cornerRadius: 10))
-            }
-            Spacer()
-        }
-        .padding(.top, 24)
-        .onAppear {
-            // 手机侧面的静音键拨到静音时也要出声
-            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-            try? AVAudioSession.sharedInstance().setActive(true)
-            if player == nil { player = AVPlayer(url: url) }
-            player?.play()
-        }
-        .onDisappear { player?.pause() }
-    }
-}
-
-/// 放一段录像（或听录音、看截图），可以存相册、分享。
-/// url 可以是中转地址（边下边放）：20 秒还放不起来或者出错，就用 fallback 从云盘整段下了再放。
-struct MonitorPlayer: View {
-    let url: URL
-    var fallback: (() async -> URL?)? = nil
-    @State private var current: URL?
-    @State private var player: AVPlayer?
-    @State private var saved = ""
-    @State private var status = ""
-    @State private var saving = false
-    @Environment(\.dismiss) private var dismiss
-    private var shown: URL { current ?? url }
-    private var isSound: Bool { shown.pathExtension == "wav" }
-    private var isPhoto: Bool { shown.pathExtension == "jpg" }
-
-    // 门口记录（DeviceDetailView.swift）也用：有 private 的 @State 时自动生成的 init 只在本文件能用
-    init(url: URL, fallback: (() async -> URL?)? = nil) {
-        self.url = url
-        self.fallback = fallback
-    }
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                if isPhoto, let img = UIImage(contentsOfFile: shown.path) {
-                    Image(uiImage: img).resizable().scaledToFit()
-                } else if isSound {
-                    SoundClipPlayer(url: shown)
-                } else if let player {
-                    VideoPlayer(player: player)
-                } else {
-                    ProgressView()
-                }
-                if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(Theme.muted) }
-                if !saved.isEmpty { Text(saved).font(.footnote).foregroundStyle(Theme.muted) }
-            }
-            .padding()
-            .background(Theme.bg)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
-                ToolbarItem(placement: .primaryAction) { ShareLink(item: shown) }
-                ToolbarItem(placement: .bottomBar) {
-                    if isSound {
-                        Text("录音存不进相册，用右上角分享（可以存到「文件」）").font(.footnote).foregroundStyle(Theme.muted)
-                    } else {
-                        Button {
-                            Task { await save() }
-                        } label: { Label(saving ? "下载中…" : "存到相册", systemImage: "square.and.arrow.down") }
-                        .disabled(saving)
-                    }
-                }
-            }
-        }
-        .task { await play() }
-        .onDisappear { player?.pause() }
-    }
-
-    private func play() async {
-        guard !isPhoto, !isSound, player == nil else { return }
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
-        let p = AVPlayer(url: shown)
-        player = p
-        p.play()
-        guard !shown.isFileURL else { return }
-        status = "从中转播放…"
-        // 看中转放不放得起来
-        for _ in 0..<40 {
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            if Task.isCancelled { return }
-            if p.currentItem?.status == .readyToPlay { status = ""; return }
-            if p.currentItem?.status == .failed { break }
-        }
-        p.pause()
-        guard let fallback else { status = "中转放不了"; return }
-        player = nil
-        status = "中转放不了，改从云盘下载（会慢一些）…"
-        if let local = await fallback() {
-            current = local
-            status = ""
-            let q = AVPlayer(url: local)
-            player = q
-            q.play()
-        } else {
-            status = "云盘也取不到"
-        }
-    }
-
-    private func save() async {
-        saving = true; defer { saving = false }
-        var file = shown
-        if !file.isFileURL {
-            // 中转地址：先整段下到本机
-            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
-            guard await CloudFiles.downloadStream(file, to: tmp) else { saved = "下载失败，稍后再试"; return }
-            file = tmp
-        }
-        if isPhoto, let img = UIImage(contentsOfFile: file.path) {
-            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil); saved = "已存到相册"
-        } else if UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(file.path) {
-            UISaveVideoAtPathToSavedPhotosAlbum(file.path, nil, nil, nil); saved = "已存到相册"
-        } else {
-            saved = "这个视频存不进相册，用右上角分享"
-        }
-    }
-}
-
-/// 框选只看哪几块：先让对方拍一张，在图上拖出方框（最多 4 个）。
-private struct RegionEditor: View {
-    @ObservedObject var monitor: RemoteMonitor
-    @State private var image: UIImage?
-    @State private var rects: [CGRect] = []
-    @State private var drag: CGRect?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 12) {
-                if let image {
-                    Image(uiImage: image).resizable().aspectRatio(contentMode: .fit)
-                        .overlay {
-                            GeometryReader { g in
-                                ZStack(alignment: .topLeading) {
-                                    ForEach(Array((rects + (drag.map { [$0] } ?? [])).enumerated()), id: \.offset) { _, r in
-                                        Rectangle().strokeBorder(Theme.orangeText, lineWidth: 2)
-                                            .background(Theme.orangeText.opacity(0.15))
-                                            .frame(width: r.width * g.size.width, height: r.height * g.size.height)
-                                            .offset(x: r.minX * g.size.width, y: r.minY * g.size.height)
-                                    }
-                                }
-                                .frame(width: g.size.width, height: g.size.height, alignment: .topLeading)
-                                .contentShape(Rectangle())
-                                .gesture(DragGesture(minimumDistance: 4).onChanged { v in
-                                    drag = norm(v.startLocation, v.location, g.size)
-                                }.onEnded { v in
-                                    let r = norm(v.startLocation, v.location, g.size)
-                                    if r.width > 0.03 && r.height > 0.03 && rects.count < 4 { rects.append(r) }
-                                    drag = nil
-                                })
-                            }
-                        }
-                    Text("在图上拖出要看的地方（最多 4 块）。不框 = 看整个画面。").font(.footnote).foregroundStyle(Theme.muted)
-                } else if monitor.busy {
-                    ProgressView("让对方拍一张…")
-                } else {
-                    Text(monitor.note.isEmpty ? "拿不到画面" : monitor.note).foregroundStyle(Theme.muted)
-                    Button("再拍一张") { Task { image = await monitor.snapshot() } }
-                }
-                Spacer()
-            }
-            .padding()
-            .background(Theme.bg)
-            .navigationTitle("只看这些地方")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        monitor.regions = rects
-                        Task { await monitor.save() }
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .bottomBar) {
-                    Button("全部清掉") { rects = [] }.disabled(rects.isEmpty)
-                }
-            }
-            .task {
-                rects = monitor.regions
-                if image == nil { image = await monitor.snapshot() }
-            }
-        }
-    }
-
-    private func norm(_ a: CGPoint, _ b: CGPoint, _ s: CGSize) -> CGRect {
-        func c(_ v: CGFloat) -> CGFloat { min(max(v, 0), 1) }
-        let x0 = c(min(a.x, b.x) / s.width), y0 = c(min(a.y, b.y) / s.height)
-        let x1 = c(max(a.x, b.x) / s.width), y1 = c(max(a.y, b.y) / s.height)
-        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }
 }
