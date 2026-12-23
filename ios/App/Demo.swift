@@ -161,16 +161,22 @@ enum Demo {
             return MonitorEvent(name: name, at: at, dur: secs * 1000, motions: 2, video: !sound, uploaded: "/demo", size: 1 << 20,
                                 labels: labels, sound: sound, thumb: sound ? nil : picture(pic, 1))
         }
+        /// 光线、树影一动就录的
+        func moves(_ id: String, _ back: Int, _ pic: String, _ hours: [Int]) -> [MonitorEvent?] {
+            hours.enumerated().map { i, h in r("\(id)-m\(back)\(i)", back, h, 7 + i * 11 % 48, 8 + i * 5 % 14, "", pic) }
+        }
         switch device {
         case "前门":
-            return [r("door-0741", 0, 7, 41, 12, "", "door-cat"), r("door-1024", 0, 10, 24, 38, "人×1", "door-now"),
+            return ([r("door-0741", 0, 7, 41, 12, "猫", "door-cat"), r("door-1024", 0, 10, 24, 38, "人×1", "door-now"),
+                    r("door-1025", 0, 10, 25, 20, "人×1", "door-now"), r("door-1027", 0, 10, 27, 16, "", "door-far"),
                     r("door-2032", 0, 20, 32, 46, "人×1", "door-bag-ir"),
                     r("door-y2114", 1, 21, 14, 24, "人×1、按门铃", "door-bell-ir"), r("door-y1630", 1, 16, 30, 18, "", "door-cat"),
-                    r("door-y1102", 1, 11, 2, 29, "人×1", "door-now"), r("door-z0915", 3, 9, 15, 33, "人×1", "door-now")].compactMap { $0 }
+                    r("door-y1102", 1, 11, 2, 29, "人×1", "door-now"), r("door-z0915", 3, 9, 15, 33, "人×1", "door-now")]
+                    + moves("door", 0, "door-far", [6, 8, 9, 12, 13, 14]) + moves("door", 1, "door-far", [8, 12, 14, 18])).compactMap { $0 }
         case "A":
             return [r("living-1210", 0, 12, 10, 15, "猫", "living-cat"), r("living-1405", 0, 14, 5, 9, "", "", sound: true),
                     r("living-y1820", 1, 18, 20, 21, "猫", "living-cat")].compactMap { $0 }
-        case "监控": return [r("balcony-1320", 0, 13, 20, 14, "", "balcony"), r("balcony-y0830", 1, 8, 30, 20, "", "balcony")].compactMap { $0 }
+        case "监控": return (moves("balcony", 0, "balcony", [7, 8, 10, 11, 13]) + moves("balcony", 1, "balcony", [8, 9, 13, 17])).compactMap { $0 }
         default: return []
         }
     }

@@ -71,19 +71,23 @@ struct HomeView: View {
         }
     }
 
-    /// 今天的几次，最多 4 张，来人的排前面；点一下直接放那一段
+    /// 今天的几次，最多 4 张，来人的排前面；点一下直接放。首页只放认得出的，光线、树影那些去「动态」里看
     @ViewBuilder private var today: some View {
         let from = Calendar.current.startOfDay(for: Date())
-        let all = devices.recorders.flatMap { d in hub.of(d.name).events.filter { $0.at >= from }.map { Visit(device: d, event: $0) } }
-            .sorted { $0.event.at > $1.event.at }
+        let all = devices.recorders.flatMap { d in Visit.group(d, hub.of(d.name).events.filter { $0.at >= from }) }.sorted { $0.from > $1.from }
         if !all.isEmpty {
-            let show = Array((all.filter(\.event.isPerson) + all.filter { !$0.event.isPerson }).prefix(4))
-            DayHead(title: "今天", sub: all.map(\.event).summary) {
+            let good = all.filter(\.event.isKnown)
+            let show = Array((good.filter(\.event.isPerson) + good.filter { !$0.event.isPerson }).prefix(4))
+            DayHead(title: "今天", sub: all.summary) {
                 Button { Haptics.tap(); goFeed() } label: { MoreLabel(text: "看全部") }.buttonStyle(.plain)
             }
             .padding(.top, 6)
-            EventGrid(gap: 12) {
-                ForEach(show) { v in EventCard(device: v.device, event: v.event, who: true) { Haptics.tap(); open(v) } }
+            if show.isEmpty {
+                Text("今天没看到有人").foregroundStyle(Theme.muted).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                EventGrid(gap: 12) {
+                    ForEach(show) { v in EventCard(visit: v, who: true) { Haptics.tap(); open(v) } }
+                }
             }
         }
     }

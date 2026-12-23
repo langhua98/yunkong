@@ -172,29 +172,31 @@ private struct NotLive: View {
 
 // MARK: 谁来过的卡片
 
-/// 有动静那一刻的图；没有图（只有声音）就画个图标
+/// 有动静那一刻的图；没带图的去取一张，取不到（或者只有声音）就画个图标
 struct EventPicture: View {
     let event: MonitorEvent
+    @State private var found: UIImage?
     var body: some View {
-        if let t = event.thumb { Picture(t) } else {
+        if let t = event.thumb ?? found ?? EventPics.cached(event) { Picture(t) } else {
             ZStack {
                 Theme.track
                 Image(systemName: event.sound ? "waveform" : "photo").font(.system(size: 24)).foregroundStyle(Theme.faint)
             }
+            .task { found = await EventPics.load(event) }
         }
     }
 }
 
-/// 小卡片。who：写上是哪台
+/// 小卡片，一次来访一张。who：写上是哪台
 struct EventCard: View {
-    let device: Device
-    let event: MonitorEvent
+    let visit: Visit
     var who = false
     var on = false
     let action: () -> Void
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        let event = visit.event
         // 字特别大的时候，时间和说法分两行，一行放不下
         let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
@@ -208,8 +210,8 @@ struct EventCard: View {
                         if on { RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(Theme.accent, lineWidth: 3).padding(-4.5) }
                     }
                 line {
-                    Text(Format.time.string(from: event.at)).fontWeight(.semibold).monospacedDigit().foregroundStyle(Theme.text)
-                    Text((who ? device.title : "") + event.what(device)).foregroundStyle(Theme.muted)
+                    Text(Format.time.string(from: visit.from)).fontWeight(.semibold).monospacedDigit().foregroundStyle(Theme.text)
+                    Text((who ? visit.device.title : "") + event.what(visit.device)).foregroundStyle(Theme.muted)
                 }
                 .font(who ? .subheadline : .callout)
                 .lineLimit(1)
@@ -228,7 +230,7 @@ struct EventCard: View {
     private var length: some View {
         HStack(spacing: 4) {
             Image(systemName: "play.fill").font(.system(size: 9))
-            let t = Format.howLong(event.dur)
+            let t = visit.length
             if !t.isEmpty { Text(t) }
         }
         .font(.footnote.weight(.semibold)).foregroundStyle(.white)
@@ -282,12 +284,13 @@ struct EventBig: View {
             .overlay(alignment: .bottom) {
                 HStack(alignment: .bottom, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(Format.time.string(from: e.at)).font(.system(size: 38, weight: .bold)).monospacedDigit().tracking(-1)
-                        Text(visit.device.title + e.what(visit.device)).font(.headline).lineLimit(1)
+                        Text(Format.time.string(from: visit.from)).font(.system(size: 38, weight: .bold)).monospacedDigit().tracking(-1)
+                        Text(visit.device.title + e.what(visit.device) + (visit.to.timeIntervalSince(visit.from) > 300 ? "，到 " + Format.time.string(from: visit.to) : ""))
+                            .font(.headline).lineLimit(1)
                     }
                     .foregroundStyle(.white)
                     Spacer(minLength: 0)
-                    if e.hasMedia { PlayPill(text: Format.howLong(e.dur).isEmpty ? "看录像" : Format.howLong(e.dur)) }
+                    if e.hasMedia { PlayPill(text: visit.length.isEmpty ? "看录像" : visit.length) }
                 }
                 .padding(.leading, 18).padding(.trailing, 16).padding(.bottom, 15)
             }
@@ -297,6 +300,27 @@ struct EventBig: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("event-" + e.name)
+    }
+}
+
+/// 收起来的「别的动静」（光线、树影、没看清的）：点一下才列出来
+struct FoldButton: View {
+    let count: Int
+    let open: Bool
+    let action: () -> Void
+    var body: some View {
+        Button { Haptics.tap(); action() } label: {
+            HStack(spacing: 7) {
+                Text(open ? "收起别的动静" : "别的动静 \(count) 次")
+                Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 13, weight: .bold))
+            }
+            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Theme.tint, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityIdentifier("fold")
     }
 }
 

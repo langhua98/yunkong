@@ -18,6 +18,10 @@ struct MonitorEvent: Identifiable {
     let labels: String  // 认出来在动的是什么（「人×2、猫」），安卓 0.12+，认不出来是空
     let sound: Bool     // 声音监听录的一段（只有声音，.wav），安卓 0.41+
     let thumb: UIImage?
+    /// 家里电脑看过画面：有人 true、没人 false；没看过是 nil，就按 labels 算
+    var person: Bool? = nil
+    /// 小图在云盘里的路径（监控给的是路径，不是图），显示的时候再去取，见 EventPics
+    var pic = ""
     /// 有没有能放的文件（视频或者录音）
     var hasMedia: Bool { video || sound }
     var id: String { name }
@@ -305,6 +309,13 @@ final class RemoteMonitor: ObservableObject {
         }
     }
 
+    /// 把今天的都问来：动静多的时候一页 30 条不够，早一点来的人会漏掉
+    func today(_ maxAge: TimeInterval = 45) async {
+        guard !Demo.on else { return }
+        guard await fresh(maxAge) else { return }
+        await back(to: Calendar.current.startOfDay(for: Date()), pages: 5)
+    }
+
     private var feedURL: URL { Storage.folder("feed").appendingPathComponent(Storage.safe(target) + ".json") }
 
     private func keep(_ list: [[String: Any]]) {
@@ -323,12 +334,15 @@ final class RemoteMonitor: ObservableObject {
 
     nonisolated static func parse(_ list: [[String: Any]]) -> [MonitorEvent] {
         list.map { o -> MonitorEvent in
-            let thumb = (o["thumb"] as? String).flatMap { Data(base64Encoded: $0) }.flatMap { UIImage(data: $0) }
+            let t = (o["thumb"] as? String) ?? ""
+            let path = [".jpg", ".jpeg", ".png", ".webp"].contains { t.lowercased().hasSuffix($0) }
+            let thumb = path ? nil : Data(base64Encoded: t).flatMap { UIImage(data: $0) }
             let at = Date(timeIntervalSince1970: ((o["at"] as? NSNumber)?.doubleValue ?? 0) / 1000)
             return MonitorEvent(name: (o["name"] as? String) ?? "", at: at, dur: (o["dur"] as? NSNumber)?.intValue ?? 0,
                                 motions: (o["motions"] as? Int) ?? 1, video: (o["video"] as? Bool) ?? false,
                                 uploaded: (o["uploaded"] as? String) ?? "", size: (o["size"] as? Int) ?? 0,
-                                labels: (o["labels"] as? String) ?? "", sound: (o["sound"] as? Bool) ?? false, thumb: thumb)
+                                labels: (o["labels"] as? String) ?? "", sound: (o["sound"] as? Bool) ?? false, thumb: thumb,
+                                person: o["person"] as? Bool, pic: path ? t : "")
         }
     }
 

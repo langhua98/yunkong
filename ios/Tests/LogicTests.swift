@@ -36,6 +36,29 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(DeviceStore.withBuiltIn([cam], removed: [], first: nil).first?.alias, "阳台")
     }
 
+    func testVisits() {
+        let door = Device(name: "前门", kind: .camera), min = 1.0 / 60
+        // 隔不到 3 分钟的几段算一次；旁边的动静并进来，远的自己算；最该看的是认出人的那段
+        let l = Visit.group(door, [e("m1", 10 - 2 * min), e("p1", 10, "人×1"), e("p2", 10 + 2 * min, "人×1"), e("m2", 10 + 4 * min),
+                                   e("m3", 12), e("m4", 12 + 1 * min), e("cat", 13, "猫")])
+        XCTAssertEqual(l.map(\.event.name), ["cat", "m3", "p1"])
+        XCTAssertEqual(l.last?.all.map(\.name), ["m1", "p1", "p2", "m2"])
+        XCTAssertEqual(l.last?.length, "4 段"); XCTAssertEqual(l.first?.length, "10 秒")
+        // 一整天动个不停，也不能把来过的两个人并成一次
+        let busy = (0..<200).map { e("t\($0)", 8 + Double($0) * 2 * min) } + [e("a", 9, "人×1"), e("b", 14, "人×1")]
+        XCTAssertEqual(Visit.group(door, busy).filter(\.event.isPerson).map(\.event.name), ["b", "a"])
+        XCTAssertTrue(Visit.group(door, []).isEmpty)
+    }
+
+    func testParsePictures() {
+        let dot = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2)).image { $0.fill(CGRect(x: 0, y: 0, width: 2, height: 2)) }
+        let l = RemoteMonitor.parse([["name": "a", "thumb": "/小橘推送/遥控/监控/录像/动静/20261223/101500.jpg"],
+                                     ["name": "b", "thumb": dot.jpegData(compressionQuality: 0.8)!.base64EncodedString(), "person": true], ["name": "c", "person": false]])
+        XCTAssertNil(l[0].thumb); XCTAssertTrue(l[0].pic.hasSuffix("101500.jpg"))   // 监控给的是云盘路径
+        XCTAssertNotNil(l[1].thumb); XCTAssertEqual(l[1].pic, ""); XCTAssertEqual(l[1].person, true)
+        XCTAssertEqual(l[2].person, false); XCTAssertNil(l[0].person)
+    }
+
     func testPickSegment() {
         func s(_ n: String, _ h: Double) -> RecPiece { RecPiece(name: n, at: day.addingTimeInterval(h * 3600), dur: 600, path: "/x") }
         let l = [s("a", 8), s("b", 9)]
@@ -67,7 +90,14 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(e("x", 1, "人×1、按门铃").what(door), "有人按门铃")
         XCTAssertEqual(e("x", 1, "猫").what(room), "看见猫")
         XCTAssertEqual(e("x", 1).what(room), "有动静")
-        XCTAssertEqual([e("x", 1, "人×2"), e("y", 2)].summary, "来人 1 次，动静 1 次")
+        XCTAssertEqual(Visit.group(door, [e("x", 1, "人×2"), e("y", 2)]).summary, "来人 1 次，动静 1 次")
+        // 只是热感应：说「可能」；家里电脑看过画面的，按它说的
+        var pir = e("x", 1, "门口有人（人体感应）")
+        XCTAssertEqual(pir.what(door), "可能有人来"); XCTAssertTrue(pir.isPerson)
+        pir.person = false
+        XCTAssertEqual(pir.what(door), "有动静"); XCTAssertFalse(pir.isKnown)
+        pir.person = true
+        XCTAssertEqual(pir.what(door), "有人来过")
         XCTAssertEqual(Format.howLong(38_000), "38 秒")
         XCTAssertEqual(Format.howLong(65_000), "1 分 5 秒")
         XCTAssertEqual(Format.howLong(300), "")

@@ -94,6 +94,7 @@ final class WalkTests: XCTestCase {
         app.buttons["删掉"].tap()
         let sure = app.buttons.matching(NSPredicate(format: "label == '删掉' AND identifier != 'trash'")).firstMatch
         see(sure, "确认删掉")
+        see(app.staticTexts["删掉这一次的 3 段？"].firstMatch, "说明几段一起删")
         see(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '回收站'")).firstMatch, "说明删掉以后去哪儿")
         sure.tap()
         see(any("stage-live"), "删掉以后回到现在")
@@ -138,6 +139,15 @@ final class WalkTests: XCTestCase {
     func testFeedAndSettings() {
         open("-screen", "feed")
         see(any("event-door-1024"), "动态里有人来的大图", 60)
+        XCTAssertTrue(any("event-door-1024").label.contains("3 段"), "同一次的几段并成一张：\(any("event-door-1024").label)")
+        // 光线、树影收着，点一下才列
+        for _ in 0..<6 where !any("fold").isHittable { app.swipeUp() }
+        XCTAssertFalse(any("event-door-m05").exists, "别的动静先收着")
+        any("fold").tap()
+        see(any("event-door-m05"), "点开以后列出来")
+        any("fold").tap()
+        gone(any("event-door-m05"), "收起来以后")
+        for _ in 0..<6 where !any("event-door-1024").isHittable { app.swipeDown() }
         any("event-door-1024").tap()
         see(any("stage-past"), "点进去放录像")
         app.navigationBars.buttons.element(boundBy: 0).tap()
