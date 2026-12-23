@@ -76,25 +76,32 @@ function dayList(sc, vw, side) {
   const { d } = vw, cards = new Map();
   let picking = false, shown = vw.day, most = 8;
   const dots = () => new Set(vw.m.events.filter(isPerson).map(e => fmt.key(e.at)));
-  const card = e => {
-    const k = `${e.name}|${e.labels}|${e.dur}|${e.thumb.length}`;
-    let el = cards.get(k);
-    if (!el) cards.set(k, el = evCard(e, d, { on: false, run: () => vw.playEvent(e), cls: side ? "side" : "" }));
-    const on = !!vw.e && vw.e.name === e.name;
+  const card = v => {
+    let el = cards.get(v.key);
+    if (!el) cards.set(v.key, el = evCard(v, { on: false, run: () => vw.playEvent(v.e), cls: side ? "side" : "" }));
+    const on = isOn(v, vw);
     el.classList.toggle("on", on); el.setAttribute("aria-pressed", String(on));
     return el;
   };
-  const group = day => { const l = vw.marks(day); return [h("div", { class: "evs" }, l.slice(0, most).map(card)), l.length > most && btn(`还有 ${l.length - most} 次`, () => { most += 24; bus.emit("vday"); }, "block soft")]; };
+  const grid = l => h("div", { class: "evs" }, l.map(card)), open = new Set();
+  /** 一天的：认得出的在上面，别的动静收起来，点一下才列 */
+  const group = (day, l) => {
+    const tell = canTell(d), main = tell ? l.filter(v => isKnown(v.e)) : l, rest = tell ? l.filter(v => !isKnown(v.e)) : [], show = open.has(day) || rest.some(v => isOn(v, vw));
+    return [main.length ? grid(main.slice(0, most)) : h("p", { class: "nothing" }, day === today() ? "今天没看到有人" : "这天没看到有人"),
+      main.length > most && btn(`还有 ${main.length - most} 次`, () => { most += 24; bus.emit("vday"); }, "block soft"),
+      rest.length > 0 && foldBtn(rest.length, show, () => { if (show) { open.delete(day); if (rest.some(v => isOn(v, vw))) vw.live(); } else open.add(day); bus.emit("vday"); }), show && grid(rest.slice(0, 60))];
+  };
+  const visits = day => visitsOf(d, vw.marks(day));
   sc.on(["vw"], () => { if (vw.day !== shown) { shown = vw.day; most = 8; bus.emit("pick"); } });
   return h("div", { class: "day-list" },
-    sc.region(["vw", "vday", "mon", "pick"], () => h("div", { class: "day-h" }, h("h2", {}, fmt.dayTitle(dayStart(vw.day))), h("span", { class: "muted" }, side ? sum(vw.marks(vw.day)) : ""),
+    sc.region(["vw", "vday", "mon", "pick"], () => h("div", { class: "day-h" }, h("h2", {}, fmt.dayTitle(dayStart(vw.day))), h("span", { class: "muted" }, side ? sum(visits(vw.day)) : ""),
       h("button", { type: "button", class: "more", "aria-expanded": String(picking), onclick: () => { picking = !picking; if (!picking && vw.day !== today()) vw.live(); bus.emit("pick"); } }, picking ? "收起" : "别的日子", icon(picking ? "chevron-up" : "chevron-right")))),
     sc.region(["pick"], () => picking && dayStrip(vw.day, dots(), k => vw.openDay(k))),
     sc.region(["vw", "vday", "mon"], () => {
-      const now = vw.marks(vw.day), y = new Date(); y.setDate(y.getDate() - 1);
-      const yk = fmt.key(y), before = vw.day === today() ? vw.marks(yk) : [], busy = vw.m.inflight > 0 || !!vw.asking[vw.day];
-      return [now.length ? group(vw.day) : h("p", { class: "nothing" }, busy ? [spin(), " 正在看有没有人来过…"] : vw.m.failed && !vw.m.events.length ? vw.m.note || "没问到，等一会儿再看" : vw.day === today() ? "今天还没人来过" : "这天没人来过，也没动静"),
-        before.length > 0 && [h("div", { class: "day-h" }, h("h2", {}, "昨天"), h("span", { class: "muted" }, side ? sum(before) : "")), group(yk)],
+      const now = visits(vw.day), y = new Date(); y.setDate(y.getDate() - 1);
+      const yk = fmt.key(y), before = vw.day === today() ? visits(yk) : [], busy = vw.m.inflight > 0 || !!vw.asking[vw.day];
+      return [now.length ? group(vw.day, now) : h("p", { class: "nothing" }, busy ? [spin(), " 正在看有没有人来过…"] : vw.m.failed && !vw.m.events.length ? vw.m.note || "没问到，等一会儿再看" : vw.day === today() ? "今天还没人来过" : "这天没人来过，也没动静"),
+        before.length > 0 && [h("div", { class: "day-h" }, h("h2", {}, "昨天"), h("span", { class: "muted" }, side ? sum(before) : "")), group(yk, before)],
         h("a", { class: "more all", href: href("feed", d.name) }, "看全部", icon("chevron-right"))];
     }));
 }
@@ -104,7 +111,7 @@ function devicePage(sc, name, at) {
   const d = devices.get(name);
   if (!d) return null;
   if (!hasVideo(d)) return setPage(sc, name, "#/");
-  if (desk.matches) return deskPage(sc, d, { at });
+  if (desk.matches) return deskPage(sc, d, at);
   const vw = openViewer(sc, d, at), title = devices.title(name);
   const body = h("div", { class: "dv" },
     h("div", { class: "dv-top" }, h("div", { class: "amb" }, snapImage(sc, name, "amb-img"), h("i", { class: "amb-tint" })),
@@ -119,8 +126,8 @@ function devicePage(sc, name, at) {
 
 // ───────────────────────── 电脑版：左边画面，右边谁来过 ─────────────────────────
 
-/** 首页和设备页共用。home：右边列出每一台的，不然只列这一台的 */
-function deskPage(sc, d, { at, home } = {}) {
+/** 宽窗口的设备页：画面和按钮在左边，下面能换到别的几台，右边是这一台谁来过 */
+function deskPage(sc, d, at) {
   const n = d.name, vw = openViewer(sc, d, at), g = Gimbal.of(d), title = devices.title(n);
   const pic = stage(vw), bottom = acts(sc, vw);
   pic.prepend(h("div", { class: "amb" }, snapImage(sc, n, "amb-img"), h("i", { class: "amb-tint" })));
@@ -134,37 +141,26 @@ function deskPage(sc, d, { at, home } = {}) {
     sc.region(["cam", "vw"], sub => !vw.past && d.kind === "camera" && gimbal.can(n) === true && [dpad(g, "dark"), stepSeg(sub)], "dk-pad"), bottom);
   const others = devices.list.filter(x => x.name !== n);
   const main = h("div", { class: "dk-main" }, pic, vw.records && h("div", { class: "dk-rb" }, ribbon(vw, { hour: 62, bar: 42, at: 0.86 })),
-    h("div", { class: "dk-rooms" }, others.map(x => roomCard(sc, x)), home && h("button", { type: "button", class: "room add", onclick: () => deviceEditor() }, icon("plus"), "添加设备")));
-  const side = home ? deskFeed(sc, vw) : vw.records ? dayList(sc, vw, true) : h("div", {}, sc.region(["pending", "prefs"], () => phoneTools(sc, d)));
-  return { title: home ? "家里" : title, parent: home ? undefined : cameFrom(), body: h("div", { class: "dk" }, main, h("aside", { class: "dk-side", "aria-label": "谁来过" }, side)), bare: true };
+    h("div", { class: "dk-rooms" }, others.map(x => roomCard(sc, x))));
+  const side = vw.records ? dayList(sc, vw, true) : h("div", {}, sc.region(["pending", "prefs"], () => phoneTools(sc, d)));
+  return { title, parent: cameFrom(), body: h("div", { class: "dk" }, main, h("aside", { class: "dk-side", "aria-label": "谁来过" }, side)), bare: true };
 }
-/** 电脑版首页右边：今天、昨天，每一台的都列出来 */
-function deskFeed(sc, vw) {
-  const cards = new Map(), rec = recorders();
-  for (const d of rec) Monitor.of(d.name).fresh(30000);
-  sc.every(60000, () => { if (!document.hidden) for (const d of rec) Monitor.of(d.name).fresh(45000); });
-  const refresh = refreshBtn("round");
-  return sc.region(["mon", "vw", "devices"], () => {
-    const y = new Date(); y.setDate(y.getDate() - 1);
-    const all = rec.flatMap(d => Monitor.of(d.name).events.map(e => ({ d, e }))).sort((a, b) => b.e.at - a.e.at);
-    const card = ({ d, e }) => {
-      const k = `${d.name}|${e.name}|${e.labels}|${e.dur}|${e.thumb.length}`;
-      if (!cards.has(k)) cards.set(k, evCard(e, d, { who: true, cls: "side", run: () => d.name === vw.d.name ? vw.playEvent(e) : go(href("d", d.name, "at", e.name)) }));
-      const el = cards.get(k); el.classList.toggle("on", !!vw.e && vw.d.name === d.name && vw.e.name === e.name);
-      return el;
-    };
-    const day = (t, k, first) => { const l = all.filter(x => fmt.key(x.e.at) === k); return (l.length || first) && [h("div", { class: "day-h" }, h("h2", {}, t), h("span", { class: "muted" }, sum(l.map(x => x.e))), first && refresh),
-      l.length ? h("div", { class: "evs" }, l.slice(0, 12).map(card)) : h("p", { class: "nothing" }, rec.some(d => Monitor.of(d.name).inflight) ? [spin(), " 正在看有没有人来过…"] : "今天还没人来过")]; };
-    return [day("今天", today(), true), day("昨天", fmt.key(y)), h("a", { class: "more all", href: "#/feed" }, "看全部", icon("chevron-right"))];
-  });
-}
-
 /** 一台设备的小画面：滚到看得见才播。正常的什么都不写，不对劲才出黄标签 */
 function roomCard(sc, d) {
   const n = d.name, p = hub.player(n), pic = h("div", { class: "room-pic" }, h("span", { class: "no" }, icon(KINDS[d.kind].icon)), snapImage(sc, n));
   liveTile(sc, d, pic, () => pic);
   sc.on(["live:" + n], () => pic.classList.toggle("on", p.hasFrame)); pic.classList.toggle("on", p.hasFrame);
   return h("a", { class: "room", href: href("d", n) }, pic, h("i", { class: "shade" }), h("b", {}, devices.title(n)), sc.region(["status", "live:" + n], () => warnTag(d), "room-warn"));
+}
+/** 首页的小窗：实时画面加名字，点进去控制。正在播的什么都不写，没在播就写画面是多久以前的 */
+function winCard(sc, d, wide) {
+  const n = d.name, p = hub.player(n), el = roomCard(sc, d);
+  el.classList.add("win"); el.classList.toggle("wide", wide);
+  el.append(sc.region(["status", "prefs", "live:" + n], () => {
+    const at = devices.st(n).snapAt;
+    return p.hasFrame ? null : p.running ? spin() : at ? h("small", {}, fmt.ago(at) + "的画面") : null;
+  }, "win-r"));
+  return el;
 }
 /** 看得见 + 允许自动播，才接上直播；host() 说画布放哪儿 */
 function liveTile(sc, d, watch, host) {

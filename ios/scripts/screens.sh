@@ -34,7 +34,7 @@ shot() {   # 编号 文件名 页 [-night]
 xcrun simctl install "$sim" "$app"
 ready "$sim" "15:26"
 xcrun simctl ui "$sim" appearance light
-for s in home device past pad live tall liveset phone om set zones recset monitor feed events detail settings add; do shot "$sim" "light-$s" "$s"; done
+for s in home home4 device past pad live tall liveset phone om set zones recset monitor feed events detail settings add; do shot "$sim" "light-$s" "$s"; done
 ready "$sim" "21:40"
 xcrun simctl ui "$sim" appearance dark
 for s in home device past pad live tall set feed settings; do shot "$sim" "dark-$s" "$s" -night; done
@@ -51,6 +51,8 @@ if [ -n "$runtime" ]; then
   xcrun simctl boot "$small"
   ready "$small" "15:26"
   xcrun simctl install "$small" "$app"
+  # 新模拟器上第一次打开特别慢，会截到手机桌面：先空跑一次
+  xcrun simctl launch "$small" "$bundle" -demo >/dev/null; sleep 25
   for s in home device pad live set; do shot "$small" "small-$s" "$s"; done
   xcrun simctl ui "$small" content_size accessibility-large || true
   for s in home device set; do shot "$small" "bigtext-$s" "$s"; done

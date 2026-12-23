@@ -65,7 +65,7 @@ final class Viewer: ObservableObject {
             return
         }
         opened = true
-        if device.records { Task { await m.fresh(20) } }
+        if device.records { Task { await m.today(20) } }
         guard let name else { live(); Task { await loadDay(day) }; return }
         if let e = m.events.first(where: { $0.name == name }) { play(e); return }
         begin(.clip)
@@ -94,7 +94,7 @@ final class Viewer: ObservableObject {
                 if day == day0 && mode == .live { day = RecDay.today }
                 day0 = RecDay.today
             }
-            if device.records { await m.fresh(45) }
+            if device.records { await m.today(45) }
             if day == RecDay.today { await loadDay(day) }
         }
     }
@@ -172,6 +172,10 @@ final class Viewer: ObservableObject {
             guard g == gen else { return }
             guard let got else { fail = m.note.isEmpty ? "这段打不开" : m.note; return }
             await show(got, base: e.at, offset: 0, g) { [m] in await m.fetch(e, viaRelay: false) }
+            atEnd(g) { [weak self] in   // 同一次后面还有几段，接着放
+                guard let self, let n = self.visit(e).all.first(where: { $0.at > e.at && $0.video && !$0.sound }) else { return }
+                self.play(n)
+            }
         }
     }
 
@@ -196,17 +200,21 @@ final class Viewer: ObservableObject {
             guard g == gen else { return }
             guard let got else { fail = "云盘打不开这一段，再点一下试试"; return }
             await show(got, base: s.at, offset: offset, g) { await RecPiece.download(s.path) }
-            guard g == gen, player != nil else { return }
-            endObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: player?.currentItem,
-                                                            queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.next(after: s, g) }
-            }
+            atEnd(g) { [weak self] in self?.next(after: s) }
+        }
+    }
+
+    /// 这段放完了做什么。中间换了别的就不管
+    private func atEnd(_ g: Int, _ run: @escaping @MainActor () -> Void) {
+        guard g == gen, let item = player?.currentItem else { return }
+        endObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            Task { @MainActor in if self?.gen == g { run() } }
         }
     }
 
     /// 后面紧接着（隔不到 1 分钟）还有就接着放
-    private func next(after s: RecPiece, _ g: Int) {
-        guard g == gen, let n = segments.first(where: { $0.at > s.at }), n.at.timeIntervalSince(s.end) < 60 else { return }
+    private func next(after s: RecPiece) {
+        guard let n = segments.first(where: { $0.at > s.at }), n.at.timeIntervalSince(s.end) < 60 else { return }
         play(n, offset: 0)
     }
 
@@ -292,6 +300,17 @@ final class Viewer: ObservableObject {
         return out.sorted { $0.at > $1.at }
     }
 
+    /// 这天的每一次（同一次的几段算一次），新的在前
+    func visits(_ d: String) -> [Visit] { Visit.group(device, marks(d)) }
+
+    /// 这一段属于哪一次
+    func visit(_ e: MonitorEvent) -> Visit {
+        visits(RecDay.key(e.at)).first { v in v.all.contains { $0.name == e.name } } ?? Visit(device, [e])
+    }
+
+    /// 正在看的这段的小图
+    var picture: UIImage? { event.flatMap { $0.thumb ?? EventPics.cached($0) } }
+
     /// 有人来过的日子
     var dots: Set<String> { Set(m.events.filter(\.isPerson).map { RecDay.key($0.at) }) }
 
@@ -308,8 +327,10 @@ final class Viewer: ObservableObject {
 
     func remove() async {
         guard let e = event else { return }
-        guard await m.delete(e) else { Toast.shared.show(m.note.isEmpty ? "没删掉" : m.note); return }
-        for k in recs.keys { recs[k]?.events.removeAll { $0.name == e.name } }
+        for x in visit(e).all {   // 一次有几段的一起删
+            guard await m.delete(x) else { Toast.shared.show(m.note.isEmpty ? "没删掉" : m.note); return }
+            for k in recs.keys { recs[k]?.events.removeAll { $0.name == x.name } }
+        }
         Toast.shared.show("删掉了")
         if event?.name == e.name { live() }
     }

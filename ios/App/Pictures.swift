@@ -2,7 +2,7 @@ import AVKit
 import SwiftUI
 import UIKit
 
-// 画面：实时的、上次的、录像的；还有首页的房间卡、谁来过的卡片。
+// 画面：实时的、上次的、录像的；还有首页的小窗、谁来过的卡片。
 
 /// 一台设备现在的画面，没在播就是上次的画面。只有它跟着每一帧重画，外面的页面不动
 struct LivePicture: View {
@@ -118,54 +118,85 @@ struct Ambience: View {
     }
 }
 
-/// 首页的一台设备
-struct RoomCard: View {
+/// 首页的小窗：实时画面加名字，点进去控制
+struct WindowCard: View {
     let device: Device
+    /// 占一整行的那种
+    let big: Bool
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: big ? 26 : 22, style: .continuous)
         NavigationLink(value: Route.device(device.name)) {
             LivePicture(device)
+                .aspectRatio(big ? 16 / 9 : 3 / 2, contentMode: .fit)
                 .overlay { LinearGradient(colors: [.clear, Color(uiColor: UIColor(hex: 0x06122c)).opacity(0.72)], startPoint: .center, endPoint: .bottom) }
-                .overlay(alignment: .bottomLeading) {
-                    Text(device.title).font(.body.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                        .padding(.horizontal, 13).padding(.bottom, 10)
+                .overlay(alignment: .bottom) {
+                    HStack(alignment: .lastTextBaseline, spacing: 8) {
+                        Text(device.title).font(big ? .title3.weight(.semibold) : .body.weight(.semibold)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        NotLive(device, words: big)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, big ? 18 : 13).padding(.bottom, big ? 13 : 10)
                 }
-                .overlay(alignment: .topLeading) { DeviceWarn(device).padding(9) }
-                .frame(width: 158, height: 112)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(alignment: .topLeading) { DeviceWarn(device).padding(big ? 12 : 9) }
+                .clipShape(shape)
+                .contentShape(shape)
         }
         .buttonStyle(PressStyle())
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .watching(device)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("room-" + device.name)
+        .accessibilityHint("点进去控制")
+        .accessibilityIdentifier("win-" + device.name)
+    }
+}
+
+/// 小窗右下角：正在连就转圈，没在播就写画面是多久以前的，正在播什么都不写
+private struct NotLive: View {
+    let device: Device
+    let words: Bool
+    @ObservedObject private var video: RemoteVideo
+    @EnvironmentObject private var devices: DeviceStore
+
+    init(_ d: Device, words: Bool) { device = d; self.words = words; video = LiveHub.shared.video(d.name) }
+
+    var body: some View {
+        if Demo.on || video.frame != nil { EmptyView() }
+        else if video.running { ProgressView().controlSize(.small).tint(.white) }
+        else if words, let at = devices.status[device.name]?.snapshotAt {
+            Text(Format.ago(at) + "的画面").font(.footnote.weight(.medium)).opacity(0.92).lineLimit(1)
+        }
     }
 }
 
 // MARK: 谁来过的卡片
 
-/// 有动静那一刻的图；没有图（只有声音）就画个图标
+/// 有动静那一刻的图；没带图的去取一张，取不到（或者只有声音）就画个图标
 struct EventPicture: View {
     let event: MonitorEvent
+    @State private var found: UIImage?
     var body: some View {
-        if let t = event.thumb { Picture(t) } else {
+        if let t = event.thumb ?? found ?? EventPics.cached(event) { Picture(t) } else {
             ZStack {
                 Theme.track
                 Image(systemName: event.sound ? "waveform" : "photo").font(.system(size: 24)).foregroundStyle(Theme.faint)
             }
+            .task { found = await EventPics.load(event) }
         }
     }
 }
 
-/// 小卡片。who：写上是哪台
+/// 小卡片，一次来访一张。who：写上是哪台
 struct EventCard: View {
-    let device: Device
-    let event: MonitorEvent
+    let visit: Visit
     var who = false
     var on = false
     let action: () -> Void
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        let event = visit.event
         // 字特别大的时候，时间和说法分两行，一行放不下
         let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
             : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
@@ -179,8 +210,8 @@ struct EventCard: View {
                         if on { RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(Theme.accent, lineWidth: 3).padding(-4.5) }
                     }
                 line {
-                    Text(Format.time.string(from: event.at)).fontWeight(.semibold).monospacedDigit().foregroundStyle(Theme.text)
-                    Text((who ? device.title : "") + event.what(device)).foregroundStyle(Theme.muted)
+                    Text(Format.time.string(from: visit.from)).fontWeight(.semibold).monospacedDigit().foregroundStyle(Theme.text)
+                    Text((who ? visit.device.title : "") + event.what(visit.device)).foregroundStyle(Theme.muted)
                 }
                 .font(who ? .subheadline : .callout)
                 .lineLimit(1)
@@ -199,7 +230,7 @@ struct EventCard: View {
     private var length: some View {
         HStack(spacing: 4) {
             Image(systemName: "play.fill").font(.system(size: 9))
-            let t = Format.howLong(event.dur)
+            let t = visit.length
             if !t.isEmpty { Text(t) }
         }
         .font(.footnote.weight(.semibold)).foregroundStyle(.white)
@@ -253,12 +284,13 @@ struct EventBig: View {
             .overlay(alignment: .bottom) {
                 HStack(alignment: .bottom, spacing: 12) {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(Format.time.string(from: e.at)).font(.system(size: 38, weight: .bold)).monospacedDigit().tracking(-1)
-                        Text(visit.device.title + e.what(visit.device)).font(.headline).lineLimit(1)
+                        Text(Format.time.string(from: visit.from)).font(.system(size: 38, weight: .bold)).monospacedDigit().tracking(-1)
+                        Text(visit.device.title + e.what(visit.device) + (visit.to.timeIntervalSince(visit.from) > 300 ? "，到 " + Format.time.string(from: visit.to) : ""))
+                            .font(.headline).lineLimit(1)
                     }
                     .foregroundStyle(.white)
                     Spacer(minLength: 0)
-                    if e.hasMedia { PlayPill(text: Format.howLong(e.dur).isEmpty ? "看录像" : Format.howLong(e.dur)) }
+                    if e.hasMedia { PlayPill(text: visit.length.isEmpty ? "看录像" : visit.length) }
                 }
                 .padding(.leading, 18).padding(.trailing, 16).padding(.bottom, 15)
             }
@@ -268,6 +300,27 @@ struct EventBig: View {
         .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("event-" + e.name)
+    }
+}
+
+/// 收起来的「别的动静」（光线、树影、没看清的）：点一下才列出来
+struct FoldButton: View {
+    let count: Int
+    let open: Bool
+    let action: () -> Void
+    var body: some View {
+        Button { Haptics.tap(); action() } label: {
+            HStack(spacing: 7) {
+                Text(open ? "收起别的动静" : "别的动静 \(count) 次")
+                Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 13, weight: .bold))
+            }
+            .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.accent)
+            .frame(maxWidth: .infinity, minHeight: 50)
+            .background(Theme.tint, in: Capsule())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressStyle())
+        .accessibilityIdentifier("fold")
     }
 }
 

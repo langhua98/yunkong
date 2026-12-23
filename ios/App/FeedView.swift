@@ -1,6 +1,6 @@
 import SwiftUI
 
-// 动态（第二个标签）：每一台的「谁来过、哪儿有动静」放在一起，按天排，有人来的用大图。
+// 动态（第二个标签）：每一台的「谁来过、哪儿有动静」放在一起，按天排，有人来的用大图；光线、树影这些收在「别的动静」里。
 // 从设备页「看全部」进来时先只看那一台。
 
 struct FeedView: View {
@@ -24,14 +24,12 @@ struct FeedView: View {
     private var days: [Day] {
         let floor = list.compactMap { d -> Date? in let m = hub.of(d.name); return m.moreEvents ? m.events.last?.at : nil }.max() ?? .distantPast
         let to = RecDay.start(day).addingTimeInterval(86_400)
-        let all = list.flatMap { d in
-            hub.of(d.name).events.filter { $0.at < to && $0.at >= floor }.map { Visit(device: d, event: $0) }
-        }.sorted { $0.event.at > $1.event.at }
+        let all = list.flatMap { d in Visit.group(d, hub.of(d.name).events.filter { $0.at < to && $0.at >= floor }) }.sorted { $0.from > $1.from }
         var out: [Day] = []
         for v in all {
-            let k = RecDay.key(v.event.at)
+            let k = RecDay.key(v.from)
             if out.last?.id == k { out[out.count - 1].visits.append(v) }
-            else { out.append(Day(id: k, title: Format.dayTitle(v.event.at), visits: [v])) }
+            else { out.append(Day(id: k, title: Format.dayTitle(v.from), visits: [v])) }
         }
         if out.first?.id != day { out.insert(Day(id: day, title: Format.dayTitle(RecDay.start(day)), visits: []), at: 0) }
         return Array(out.prefix(7))
@@ -97,25 +95,50 @@ struct FeedView: View {
     }
 
     @ViewBuilder private func section(_ d: Day, busy: Bool) -> some View {
-        let man = d.visits.filter(\.event.isPerson), big = man.count <= 4 ? man : Array(man.prefix(1))
-        let rest = d.visits.filter { v in !big.contains { $0.id == v.id } }, most = opened.contains(d.id) ? 999 : 12
-        DayHead(title: d.title, sub: d.visits.map(\.event).summary) {}
-        if d.visits.isEmpty {
+        // 只看一台、那台又认不出人：动静直接列。不然认得出的在上面，别的动静收起来
+        let flat = !who.isEmpty && !hub.of(who).canTell
+        let main = flat ? d.visits : d.visits.filter(\.event.isKnown), other = flat ? [] : d.visits.filter { !$0.event.isKnown }
+        let man = main.filter(\.event.isPerson), big = man.count <= 4 ? man : Array(man.prefix(1))
+        let rest = main.filter { v in !big.contains { $0.id == v.id } }, most = opened.contains(d.id) ? 999 : 12
+        let fold = "fold" + d.id, show = opened.contains(fold)
+        DayHead(title: d.title, sub: d.visits.summary) {}
+        if main.isEmpty {
             HStack(spacing: 8) {
                 if busy { ProgressView() }
                 Text(busy ? "正在看有没有人来过…" : !store.ready && !Demo.on ? "先在设置里填云盘令牌"
-                     : d.id == RecDay.today ? "今天还没人来过，也没动静" : "这天没人来过，也没动静").foregroundStyle(Theme.muted)
+                     : (d.id == RecDay.today ? "今天" : "这天") + (d.visits.isEmpty ? "没人来过，也没动静" : "没看到有人")).foregroundStyle(Theme.muted)
             }
             .padding(.bottom, 8)
         }
         ForEach(big) { v in EventBig(visit: v) { Haptics.tap(); open(v) } }
-        if !rest.isEmpty {
-            EventGrid(gap: 12) {
-                ForEach(rest.prefix(most)) { v in EventCard(device: v.device, event: v.event, who: true) { Haptics.tap(); open(v) } }
-            }
-        }
+        if !rest.isEmpty { cards(Array(rest.prefix(most))) }
         if rest.count > most {
             SoftButton(text: "还有 \(rest.count - most) 次", block: true) { opened.insert(d.id) }
         }
+        if !other.isEmpty {
+            FoldButton(count: other.count, open: show) { flip(fold) }
+            if show {
+                let names = blind(other)
+                if !names.isEmpty {
+                    Text(names + "还认不出人，它的动静都在这里").font(.footnote).foregroundStyle(Theme.muted)
+                }
+                cards(Array(other.prefix(60)))
+            }
+        }
+    }
+
+    private func flip(_ k: String) {
+        if opened.contains(k) { opened.remove(k) } else { opened.insert(k) }
+    }
+
+    private func cards(_ l: [Visit]) -> some View {
+        EventGrid(gap: 12) {
+            ForEach(l) { v in EventCard(visit: v, who: true) { Haptics.tap(); open(v) } }
+        }
+    }
+
+    /// 这几次里，哪几台是认不出人的
+    private func blind(_ l: [Visit]) -> String {
+        list.filter { d in !hub.of(d.name).canTell && l.contains { $0.device.name == d.name } }.map(\.title).joined(separator: "、")
     }
 }

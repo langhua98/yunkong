@@ -49,7 +49,9 @@ struct RootView: View {
     var body: some View {
         TabView(selection: $tab) {
             NavigationStack(path: $home) {
-                HomeView(goSettings: { tab = .settings }).pages($home)
+                HomeView(goSettings: { tab = .settings }, goFeed: { tab = .feed }) {
+                    home.append(.device($0.device.name, at: $0.event.name))
+                }.pages($home)
             }
             .tabItem { Label("家里", systemImage: "house.fill") }
             .tag(AppTab.home)

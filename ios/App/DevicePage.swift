@@ -66,9 +66,9 @@ struct DevicePage: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink(value: Route.deviceSet(device.name)) { BarIcon(symbol: "slider.horizontal.3", dark: true) }
+                    .tint(.white)
                     .accessibilityLabel("设置")
             }
-            .plainBackground(true)
         }
         .toolbar(wide ? .hidden : .visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
@@ -112,7 +112,7 @@ private struct Lip: View {
         ZStack(alignment: .top) {
             Group {
                 if vw.mode == .live { LivePicture(device) }
-                else if let t = vw.event?.thumb, vw.player == nil { Picture(t) }
+                else if let t = vw.picture, vw.player == nil { Picture(t) }
                 else { Theme.deep }
             }
             .aspectRatio(16 / 9, contentMode: .fill)   // 宽度撑满，只露出最上面一条
@@ -174,10 +174,10 @@ private struct Stage: View {
             if !vw.note.isEmpty { Pill(text: vw.note) }
         } else {
             Theme.deep
-            if let t = vw.event?.thumb ?? (Demo.on ? Demo.liveFrame(vw.device) : nil) { Picture(t, fit: true) }
+            if let t = vw.picture ?? (Demo.on ? Demo.liveFrame(vw.device) : nil) { Picture(t, fit: true) }
             if !Demo.on || !vw.fail.isEmpty {
                 StageNote(text: vw.fail.isEmpty ? (!vw.note.isEmpty ? vw.note : vw.m.note.isEmpty ? "正在取录像…" : vw.m.note) : vw.fail,
-                          busy: vw.fail.isEmpty, light: vw.event?.thumb != nil)
+                          busy: vw.fail.isEmpty, light: vw.picture != nil)
             }
         }
     }
@@ -230,12 +230,14 @@ private struct ActRow: View {
     }
 
     private var d: Device { vw.device }
+    /// 正在看的这一次有几段（删的时候一起删）
+    private var count: Int { vw.event.map { vw.visit($0).all.count } ?? 1 }
 
     var body: some View {
         HStack(spacing: 10) { if vw.past { past } else { live } }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .sheet(item: $shared) { ShareSheet(url: $0.url).presentationDetents([.medium, .large]) }
-            .confirmationDialog("删掉这段？", isPresented: $confirming, titleVisibility: .visible) {
+            .confirmationDialog(count > 1 ? "删掉这一次的 \(count) 段？" : "删掉这段？", isPresented: $confirming, titleVisibility: .visible) {
                 Button("删掉", role: .destructive) { Task { await vw.remove() } }
             } message: { Text(d.kind == .camera ? "会挪进云盘的回收站，30 天内能找回来。" : "那台手机上的这一段会被删掉。") }
     }
@@ -392,13 +394,14 @@ private struct DayList: View {
     @ObservedObject private var hub = RecordHub.shared
     @State private var picking = false
     @State private var most = 8
+    @State private var opened: Set<String> = []
 
     init(vw: Viewer) { self.vw = vw }
 
     private var yesterday: String { RecDay.key(Calendar.current.date(byAdding: .day, value: -1, to: Date()) ?? Date()) }
 
     var body: some View {
-        let now = vw.marks(vw.day), before = vw.day == RecDay.today ? vw.marks(yesterday) : []
+        let now = vw.visits(vw.day), before = vw.day == RecDay.today ? vw.visits(yesterday) : []
         VStack(alignment: .leading, spacing: 0) {
             DayHead(title: Format.dayTitle(RecDay.start(vw.day))) {
                 Button {
@@ -410,10 +413,10 @@ private struct DayList: View {
                     .accessibilityIdentifier("other-days")
             }
             if picking { DayStrip(day: vw.day, dots: vw.dots) { vw.open(day: $0) }.padding(.horizontal, -6).padding(.bottom, 8) }
-            if now.isEmpty { nothing } else { group(now) }
+            if now.isEmpty { nothing } else { group(vw.day, now) }
             if !before.isEmpty {
                 DayHead(title: "昨天") {}.padding(.top, 10)
-                group(before)
+                group(yesterday, before)
             }
             NavigationLink(value: Route.feed(vw.device.name)) { MoreLabel(text: "看全部") }
                 .buttonStyle(.plain).padding(.top, 10)
@@ -432,13 +435,30 @@ private struct DayList: View {
         .padding(.vertical, 12)
     }
 
-    @ViewBuilder private func group(_ l: [MonitorEvent]) -> some View {
-        EventGrid {
-            ForEach(l.prefix(most)) { e in
-                EventCard(device: vw.device, event: e, on: vw.event?.name == e.name) { Haptics.tap(); vw.play(e) }
+    /// 一天的：认得出的在上面，别的动静收起来，点一下才列
+    @ViewBuilder private func group(_ day: String, _ l: [Visit]) -> some View {
+        let tell = vw.m.canTell
+        let main = tell ? l.filter(\.event.isKnown) : l, rest = tell ? l.filter { !$0.event.isKnown } : []
+        let here = rest.contains(where: isOn), show = here || opened.contains(day)
+        if main.isEmpty {
+            Text(day == RecDay.today ? "今天没看到有人" : "这天没看到有人").foregroundStyle(Theme.muted).padding(.vertical, 12)
+        } else { grid(Array(main.prefix(most))) }
+        if main.count > most { SoftButton(text: "还有 \(main.count - most) 次", block: true) { most += 24 }.padding(.top, 14) }
+        if !rest.isEmpty {
+            FoldButton(count: rest.count, open: show) {
+                if show { opened.remove(day); if here { vw.live() } } else { opened.insert(day) }
             }
+            .padding(.top, 14)
+            if show { grid(Array(rest.prefix(60))).padding(.top, 10) }
+        }
+    }
+
+    private func isOn(_ v: Visit) -> Bool { v.all.contains { $0.name == vw.event?.name } }
+
+    private func grid(_ l: [Visit]) -> some View {
+        EventGrid {
+            ForEach(l) { v in EventCard(visit: v, on: isOn(v)) { Haptics.tap(); vw.play(v.event) } }
         }
         .padding(.top, 4)
-        if l.count > most { SoftButton(text: "还有 \(l.count - most) 次", block: true) { most += 24 }.padding(.top, 14) }
     }
 }

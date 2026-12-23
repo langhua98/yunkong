@@ -194,7 +194,7 @@ struct GimbalSheet: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
         .toastHost(bottom: 24)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.fraction(0.66), .large])
     }
 
     private func send(_ action: String, wait: TimeInterval = 40) {

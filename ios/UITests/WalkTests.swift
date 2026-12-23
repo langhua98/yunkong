@@ -24,38 +24,41 @@ final class WalkTests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 10), .completed, "没消失：\(what)", file: file, line: line)
     }
 
+    /// 等它停稳：读到设置以后各行高低会变，没停就点会点空
+    private func still(_ e: XCUIElement) {
+        var last = CGRect.null
+        for _ in 0..<20 {
+            let f = e.frame
+            if f == last { return }
+            last = f
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+    }
+
     private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
     }
 
-    /// 首页那排小图：在屏幕外面的先滑过来再点
-    private func pickStrip(_ id: String) {
-        let e = any("strip-" + id), w = app.frame.width
-        for _ in 0..<6 {
-            let f = e.frame
-            if f.minX >= 0 && f.maxX <= w { break }
-            let left = f.midX > w / 2
-            at(w * (left ? 0.8 : 0.2), f.midY).press(forDuration: 0.05, thenDragTo: at(w * (left ? 0.2 : 0.8), f.midY))
-        }
-        e.tap()
-    }
-
-    /// 首页：默认挑最近来的人；点大图放那一次；回到现在
+    /// 首页：每台一个小窗；点小窗进去控制；点今天的卡片放那一次；回到现在；回首页
     func testHomeToRecordingAndBack() {
         open()
-        see(any("hero"), "大图", 60)
-        XCTAssertTrue(any("hero").label.contains("10:24"), "大图应该是 10:24 来的人：\(any("hero").label)")
-        pickStrip("now")
-        XCTAssertTrue(any("hero").label.contains("现在的样子"), any("hero").label)
-        pickStrip("前门|door-1024")
-        any("hero").tap()
+        see(any("win-前门"), "前门的小窗", 60)
+        XCTAssertTrue(any("win-监控").exists && any("win-A").exists, "三台都要有小窗")
+        XCTAssertGreaterThan(any("win-前门").frame.width, any("win-A").frame.width * 1.8, "三台的时候第一个占一整行")
+        XCTAssertFalse(app.buttons["按住说话"].exists, "首页上没有控制按钮")
+        any("win-监控").tap()
+        see(any("stage-live"), "点小窗进去看")
+        see(app.navigationBars["阳台"], "进的是点的那一台")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        see(any("event-door-1024"), "今天来的人")
+        any("event-door-1024").tap()
         see(any("stage-past"), "录像")
         see(app.buttons["存下来"], "存下来")
         app.buttons["回到现在"].tap()
         see(any("stage-live"), "现在的画面")
         see(app.buttons["按住说话"], "按住说话")
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        see(any("hero"), "回到首页")
+        see(any("win-前门"), "回到首页")
         XCTAssertTrue(app.tabBars.buttons["家里"].waitForExistence(timeout: 5), "回到首页要有下面的标签")
     }
 
@@ -102,6 +105,7 @@ final class WalkTests: XCTestCase {
         app.buttons["删掉"].tap()
         let sure = app.buttons.matching(NSPredicate(format: "label == '删掉' AND identifier != 'trash'")).firstMatch
         see(sure, "确认删掉")
+        see(app.staticTexts["删掉这一次的 3 段？"].firstMatch, "说明几段一起删")
         see(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '回收站'")).firstMatch, "说明删掉以后去哪儿")
         sure.tap()
         see(any("stage-live"), "删掉以后回到现在")
@@ -113,10 +117,11 @@ final class WalkTests: XCTestCase {
         open("-screen", "set")
         let s = app.switches.containing(NSPredicate(format: "label CONTAINS '有人来就录'")).firstMatch
         see(s, "有人来就录", 60)
+        still(s)
         let was = s.value as? String
         s.switches.firstMatch.exists ? s.switches.firstMatch.tap() : s.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         let x = expectation(for: NSPredicate(format: "value != %@", was ?? ""), evaluatedWith: s)
-        XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 8), .completed, "开关没变")
+        XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 8), .completed, "开关没变：\(was ?? "?") → \(s.value as? String ?? "?")，位置 \(s.frame)\n\(app.debugDescription.prefix(6000))")
         app.buttons.containing(NSPredicate(format: "label CONTAINS '看哪些地方'")).firstMatch.tap()
         see(app.navigationBars["看哪些地方"], "看哪些地方")
         app.buttons["保存"].tap()
@@ -146,6 +151,15 @@ final class WalkTests: XCTestCase {
     func testFeedAndSettings() {
         open("-screen", "feed")
         see(any("event-door-1024"), "动态里有人来的大图", 60)
+        XCTAssertTrue(any("event-door-1024").label.contains("3 段"), "同一次的几段并成一张：\(any("event-door-1024").label)")
+        // 光线、树影收着，点一下才列
+        for _ in 0..<6 where !any("fold").isHittable { app.swipeUp() }
+        XCTAssertFalse(any("event-door-m05").exists, "别的动静先收着")
+        any("fold").tap()
+        see(any("event-door-m05"), "点开以后列出来")
+        any("fold").tap()
+        gone(any("event-door-m05"), "收起来以后")
+        for _ in 0..<6 where !any("event-door-1024").isHittable { app.swipeDown() }
         any("event-door-1024").tap()
         see(any("stage-past"), "点进去放录像")
         app.navigationBars.buttons.element(boundBy: 0).tap()

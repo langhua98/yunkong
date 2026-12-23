@@ -170,6 +170,11 @@ final class DeviceStore: ObservableObject {
             let t = Store.shared.remoteTarget.trimmingCharacters(in: .whitespaces)
             if !t.isEmpty { devices = [Device(name: t, kind: DeviceKind.guess(t))] }
         }
+        // 自带的两台补上；顺序只替他排一次（0.5.0 里选过「放大看哪台」的，那台排第一），以后按设置里排的来
+        devices = Self.withBuiltIn(devices, removed: Set(defaults.stringArray(forKey: "removedDevices") ?? []),
+                                   first: defaults.bool(forKey: "homeSorted") ? nil : defaults.string(forKey: "star") ?? "")
+        defaults.set(true, forKey: "homeSorted")
+        save()
         if let d = defaults.data(forKey: "deviceStatus"),
            let s = try? JSONDecoder().decode([String: DeviceStatus].self, from: d) {
             status = s
@@ -180,6 +185,19 @@ final class DeviceStore: ObservableObject {
     }
 
     func device(_ name: String) -> Device? { devices.first { $0.name == name } }
+
+    /// 家里固定有的两台：自带，不用绑定。别的（安卓、iPhone）从云盘自动找，见 discover()
+    nonisolated static let builtIn = ["前门", "监控"]
+
+    /// 把自带的补进去（自己删掉过的不补）。first：把哪台挪到最前面，空的或者没有那台就挪前门；nil = 不动顺序
+    nonisolated static func withBuiltIn(_ list: [Device], removed: Set<String>, first: String?) -> [Device] {
+        var out = list
+        for n in builtIn where !removed.contains(n) && !out.contains(where: { $0.name == n }) { out.append(Device(name: n, kind: .camera)) }
+        if let first, let i = out.firstIndex(where: { $0.name == first }) ?? out.firstIndex(where: { $0.name == "前门" }) {
+            out.insert(out.remove(at: i), at: 0)
+        }
+        return out
+    }
     func presence(_ name: String) -> Presence { Presence(status[name]) }
 
     // MARK: 增删改
