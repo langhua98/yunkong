@@ -158,10 +158,10 @@ final class LogicTests: XCTestCase {
         XCTAssertNil(junk)
     }
 
-    /// 摇杆：推着一小步一小步接着发，推得多发得密，松手就停
+    /// 摇杆：推着一小步一小步接着发，推得多连着转、推得轻一下一下，松手踩一脚刹车
     func testStick() {
-        func run(_ s: StickPlan.Style, _ x: Double, _ y: Double, _ secs: Double, flying: Int = 0) -> [StickPlan.Move] {
-            var p = StickPlan(style: s), out: [StickPlan.Move] = []
+        func run(_ s: StickPlan.Style, _ x: Double, _ y: Double, _ secs: Double, flying: Int = 0, pace: StickPlan.Pace = .init()) -> [StickPlan.Move] {
+            var p = StickPlan(style: s, pace: pace), out: [StickPlan.Move] = []
             p.aim(x, y, at: 100)
             for i in 1...max(1, Int(secs * 20)) { if let m = p.next(at: 100 + Double(i) * 0.05, flying: flying) { out.append(m) } }
             if let m = p.release(at: 100.01 + secs, flying: flying) { out.append(m) }
@@ -169,14 +169,29 @@ final class LogicTests: XCTestCase {
             return out
         }
         let door = run(.bell, -1, 0, 3)
-        XCTAssertTrue((5...7).contains(door.count), "\(door)"); XCTAssertTrue(door.allSatisfy { $0 == .yaw(-10) }, "\(door)")
-        let soft = run(.bell, 0, 0.35, 3)
-        XCTAssertTrue((4...6).contains(soft.count), "\(soft)"); XCTAssertTrue(soft.allSatisfy { $0 == .pitch(5) }, "\(soft)")
+        XCTAssertTrue((7...9).contains(door.count), "\(door)"); XCTAssertTrue(door.dropLast().allSatisfy { $0 == .yaw(-10) }, "\(door)")
+        XCTAssertEqual(door.last, .yaw(-1))   // 门铃没有「停」：发个 1 度的顶掉排着的
+        let soft = run(.bell, 0, 0.25, 3)
+        XCTAssertTrue((4...6).contains(soft.count), "\(soft)"); XCTAssertTrue(soft.dropLast().allSatisfy { $0 == .pitch(5) }, "\(soft)")
         let cam = run(.cam, 1, 0, 3)
-        XCTAssertEqual(cam.last, .stop); XCTAssertTrue((6...8).contains(cam.count), "\(cam)"); XCTAssertEqual(cam.first, .yaw(5))
+        XCTAssertEqual(cam.last, .stop); XCTAssertTrue((8...11).contains(cam.count), "\(cam)"); XCTAssertEqual(cam.first, .yaw(5))
+        XCTAssertGreaterThan(cam.count, run(.cam, 0.3, 0, 3).count + 3)
+        var pace = StickPlan.Pace()
+        for _ in 0..<12 { pace.heard(.yaw(5), done: true, took: 1) }   // 都转了：越发越快，不会快过 0.15 秒
+        XCTAssertLessThan(pace.at(5), 0.2); XCTAssertGreaterThanOrEqual(pace.at(5), 0.15); XCTAssertEqual(pace.at(10), 0.42)
+        XCTAssertGreaterThan(run(.cam, 1, 0, 3, pace: pace).count, cam.count + 4)
+        for _ in 0..<12 { pace.heard(.yaw(5), done: false, took: 1) }   // 老被顶掉：慢下来
+        XCTAssertGreaterThan(pace.at(5), 0.4)
         XCTAssertEqual(run(.cam, 0.8, 0, 0.05), [.yaw(5)])       // 轻轻一拨：转一小步，不发停
         XCTAssertEqual(run(.cam, 0.1, 0.1, 2), [])               // 没推开
-        XCTAssertEqual(run(.bell, 1, 0, 2, flying: 4), [])       // 路上已经有 4 条
+        XCTAssertEqual(run(.bell, 1, 0, 2, flying: 6), [])       // 路上已经有 6 条
+        // 长连接上说的：右、上为正，推到底 100
+        XCTAssertEqual([UInt8](DriveLink.packet(-1, 0.5, 0x0102)), [9, 1, 156, 50, 0, 0, 0, 0, 0, 0, 1, 2])
+        var held = StickPlan(style: .cam)
+        held.aim(0, -1, at: 1)
+        XCTAssertEqual(held.vector.y, -1, accuracy: 0.001); XCTAssertEqual(held.vector.x, 0)
+        held.aim(0.1, 0.1, at: 2)
+        XCTAssertEqual(held.vector.y, 0)
         let slant = run(.bell, -0.7, -0.7, 3)
         XCTAssertTrue(slant.contains(.yaw(-10)) && slant.contains(.pitch(-10)), "\(slant)")
         XCTAssertFalse(run(.bell, 1, 0.2, 2).contains { if case .pitch = $0 { return true }; return false })   // 偏一点点不带上下
