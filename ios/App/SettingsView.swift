@@ -12,7 +12,6 @@ struct SettingsView: View {
     @State private var sorting = false
     @State private var editing: Device?
     @AppStorage("tilePreview") private var tiles = "always"
-    @AppStorage("star") private var star = ""
 
     var body: some View {
         ScrollView {
@@ -71,26 +70,11 @@ struct SettingsView: View {
     }
 
     private var homeGroup: some View {
-        SetGroup(title: "首页", help: "小画面自动播低清晰度的实时画面，不带声音；离开首页、App 退到后台就停。快没电又没插电的不自动播，省它的电。选「不播」就只显示上次的画面。") {
-            Row {
-                Text("放大看哪台")
-                Spacer(minLength: 8)
-                Menu {
-                    Picker("放大看哪台", selection: Binding(get: { devices.star?.name ?? "" }, set: { star = $0 })) {
-                        ForEach(devices.devices.filter(\.kind.hasVideo)) { Text($0.title).tag($0.name) }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(devices.star?.title ?? "还没有设备")
-                        Image(systemName: "chevron.up.chevron.down").font(.system(size: 13, weight: .semibold))
-                    }
-                    .foregroundStyle(Theme.muted)
-                }
-            }
+        SetGroup(title: "首页", help: "小窗自动播低清晰度的实时画面，不带声音；离开首页、App 退到后台就停。快没电又没插电的不自动播，省它的电。选「不播」就只显示上次的画面。") {
             Row {
                 ViewThatFits(in: .horizontal) {
-                    HStack { Text("小画面自动播").fixedSize(); Spacer(minLength: 8); modes }
-                    VStack(alignment: .leading, spacing: 8) { Text("小画面自动播"); modes }
+                    HStack { Text("小窗自动播").fixedSize(); Spacer(minLength: 8); modes }
+                    VStack(alignment: .leading, spacing: 8) { Text("小窗自动播"); modes }
                 }
             }
         }
@@ -101,7 +85,7 @@ struct SettingsView: View {
     }
 
     private var deviceGroup: some View {
-        SetGroup(title: "设备", help: "点一台可以改名字、口令，也能删掉。") {
+        SetGroup(title: "设备", help: "点一台可以改名字、口令，也能删掉。首页的小窗按「排顺序」里的来，排第一的那个最大。") {
             ForEach(devices.devices) { d in
                 Button { Haptics.tap(); editing = d } label: {
                     Row {

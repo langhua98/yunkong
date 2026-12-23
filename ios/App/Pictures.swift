@@ -2,7 +2,7 @@ import AVKit
 import SwiftUI
 import UIKit
 
-// 画面：实时的、上次的、录像的；还有首页的房间卡、谁来过的卡片。
+// 画面：实时的、上次的、录像的；还有首页的小窗、谁来过的卡片。
 
 /// 一台设备现在的画面，没在播就是上次的画面。只有它跟着每一帧重画，外面的页面不动
 struct LivePicture: View {
@@ -118,26 +118,55 @@ struct Ambience: View {
     }
 }
 
-/// 首页的一台设备
-struct RoomCard: View {
+/// 首页的小窗：实时画面加名字，点进去控制
+struct WindowCard: View {
     let device: Device
+    /// 占一整行的那种
+    let big: Bool
+
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: big ? 26 : 22, style: .continuous)
         NavigationLink(value: Route.device(device.name)) {
             LivePicture(device)
+                .aspectRatio(big ? 16 / 9 : 3 / 2, contentMode: .fit)
                 .overlay { LinearGradient(colors: [.clear, Color(uiColor: UIColor(hex: 0x06122c)).opacity(0.72)], startPoint: .center, endPoint: .bottom) }
-                .overlay(alignment: .bottomLeading) {
-                    Text(device.title).font(.body.weight(.semibold)).foregroundStyle(.white).lineLimit(1)
-                        .padding(.horizontal, 13).padding(.bottom, 10)
+                .overlay(alignment: .bottom) {
+                    HStack(alignment: .lastTextBaseline, spacing: 8) {
+                        Text(device.title).font(big ? .title3.weight(.semibold) : .body.weight(.semibold)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        NotLive(device, words: big)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, big ? 18 : 13).padding(.bottom, big ? 13 : 10)
                 }
-                .overlay(alignment: .topLeading) { DeviceWarn(device).padding(9) }
-                .frame(width: 158, height: 112)
-                .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(alignment: .topLeading) { DeviceWarn(device).padding(big ? 12 : 9) }
+                .clipShape(shape)
+                .contentShape(shape)
         }
         .buttonStyle(PressStyle())
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .watching(device)
         .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("room-" + device.name)
+        .accessibilityHint("点进去控制")
+        .accessibilityIdentifier("win-" + device.name)
+    }
+}
+
+/// 小窗右下角：正在连就转圈，没在播就写画面是多久以前的，正在播什么都不写
+private struct NotLive: View {
+    let device: Device
+    let words: Bool
+    @ObservedObject private var video: RemoteVideo
+    @EnvironmentObject private var devices: DeviceStore
+
+    init(_ d: Device, words: Bool) { device = d; self.words = words; video = LiveHub.shared.video(d.name) }
+
+    var body: some View {
+        if Demo.on || video.frame != nil { EmptyView() }
+        else if video.running { ProgressView().controlSize(.small).tint(.white) }
+        else if words, let at = devices.status[device.name]?.snapshotAt {
+            Text(Format.ago(at) + "的画面").font(.footnote.weight(.medium)).opacity(0.92).lineLimit(1)
+        }
     }
 }
 

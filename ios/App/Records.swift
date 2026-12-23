@@ -74,13 +74,6 @@ extension Device {
 
 extension DeviceStore {
     var recorders: [Device] { devices.filter(\.records) }
-
-    /// 首页放大看的那台：自己选过的，不然门铃、监控、能看画面的，按这个顺序找
-    var star: Device? {
-        let picked = UserDefaults.standard.string(forKey: "star") ?? ""
-        return devices.first { $0.name == picked && $0.kind.hasVideo } ?? devices.first(where: \.isDoor)
-            ?? devices.first { $0.kind == .camera } ?? devices.first(where: \.kind.hasVideo)
-    }
 }
 
 extension Format {

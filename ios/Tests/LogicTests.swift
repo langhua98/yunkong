@@ -24,6 +24,18 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(back.events.map(\.name), ["d", "b", "a"]); XCTAssertEqual(back.more, false)
     }
 
+    func testBuiltInDevices() {
+        let a = Device(name: "A", kind: .android), cam = Device(name: "监控", alias: "阳台", kind: .camera)
+        func names(_ l: [Device], _ gone: Set<String> = [], _ first: String?) -> [String] {
+            DeviceStore.withBuiltIn(l, removed: gone, first: first).map(\.name)
+        }
+        XCTAssertEqual(names([], [], ""), ["前门", "监控"])                 // 新装的：自带两台
+        XCTAssertEqual(names([a, cam], [], ""), ["前门", "A", "监控"])      // 以前加过的：补上缺的，前门排第一
+        XCTAssertEqual(names([a, cam], [], "A"), ["A", "监控", "前门"])     // 选过放大看哪台：那台排第一
+        XCTAssertEqual(names([a, cam], ["前门"], nil), ["A", "监控"])       // 删掉过的不补，排好以后不再动
+        XCTAssertEqual(DeviceStore.withBuiltIn([cam], removed: [], first: nil).first?.alias, "阳台")
+    }
+
     func testPickSegment() {
         func s(_ n: String, _ h: Double) -> RecPiece { RecPiece(name: n, at: day.addingTimeInterval(h * 3600), dur: 600, path: "/x") }
         let l = [s("a", 8), s("b", 9)]

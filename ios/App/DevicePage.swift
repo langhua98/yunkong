@@ -66,9 +66,9 @@ struct DevicePage: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink(value: Route.deviceSet(device.name)) { BarIcon(symbol: "slider.horizontal.3", dark: true) }
+                    .tint(.white)
                     .accessibilityLabel("设置")
             }
-            .plainBackground(true)
         }
         .toolbar(wide ? .hidden : .visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)

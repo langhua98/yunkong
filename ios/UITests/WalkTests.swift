@@ -28,34 +28,26 @@ final class WalkTests: XCTestCase {
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
     }
 
-    /// 首页那排小图：在屏幕外面的先滑过来再点
-    private func pickStrip(_ id: String) {
-        let e = any("strip-" + id), w = app.frame.width
-        for _ in 0..<6 {
-            let f = e.frame
-            if f.minX >= 0 && f.maxX <= w { break }
-            let left = f.midX > w / 2
-            at(w * (left ? 0.8 : 0.2), f.midY).press(forDuration: 0.05, thenDragTo: at(w * (left ? 0.2 : 0.8), f.midY))
-        }
-        e.tap()
-    }
-
-    /// 首页：默认挑最近来的人；点大图放那一次；回到现在
+    /// 首页：每台一个小窗；点小窗进去控制；点今天的卡片放那一次；回到现在；回首页
     func testHomeToRecordingAndBack() {
         open()
-        see(any("hero"), "大图", 60)
-        XCTAssertTrue(any("hero").label.contains("10:24"), "大图应该是 10:24 来的人：\(any("hero").label)")
-        pickStrip("now")
-        XCTAssertTrue(any("hero").label.contains("现在的样子"), any("hero").label)
-        pickStrip("前门|door-1024")
-        any("hero").tap()
+        see(any("win-前门"), "前门的小窗", 60)
+        XCTAssertTrue(any("win-监控").exists && any("win-A").exists, "三台都要有小窗")
+        XCTAssertGreaterThan(any("win-前门").frame.width, any("win-A").frame.width * 1.8, "三台的时候第一个占一整行")
+        XCTAssertFalse(app.buttons["按住说话"].exists, "首页上没有控制按钮")
+        any("win-监控").tap()
+        see(any("stage-live"), "点小窗进去看")
+        see(app.navigationBars["阳台"], "进的是点的那一台")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        see(any("event-door-1024"), "今天来的人")
+        any("event-door-1024").tap()
         see(any("stage-past"), "录像")
         see(app.buttons["存下来"], "存下来")
         app.buttons["回到现在"].tap()
         see(any("stage-live"), "现在的画面")
         see(app.buttons["按住说话"], "按住说话")
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        see(any("hero"), "回到首页")
+        see(any("win-前门"), "回到首页")
         XCTAssertTrue(app.tabBars.buttons["家里"].waitForExistence(timeout: 5), "回到首页要有下面的标签")
     }
 

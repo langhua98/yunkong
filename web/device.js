@@ -166,6 +166,16 @@ function roomCard(sc, d) {
   sc.on(["live:" + n], () => pic.classList.toggle("on", p.hasFrame)); pic.classList.toggle("on", p.hasFrame);
   return h("a", { class: "room", href: href("d", n) }, pic, h("i", { class: "shade" }), h("b", {}, devices.title(n)), sc.region(["status", "live:" + n], () => warnTag(d), "room-warn"));
 }
+/** 首页的小窗：实时画面加名字，点进去控制。正在播的什么都不写，没在播就写画面是多久以前的 */
+function winCard(sc, d, wide) {
+  const n = d.name, p = hub.player(n), el = roomCard(sc, d);
+  el.classList.add("win"); el.classList.toggle("wide", wide);
+  el.append(sc.region(["status", "prefs", "live:" + n], () => {
+    const at = devices.st(n).snapAt;
+    return p.hasFrame ? null : p.running ? spin() : at ? h("small", {}, fmt.ago(at) + "的画面") : null;
+  }, "win-r"));
+  return el;
+}
 /** 看得见 + 允许自动播，才接上直播；host() 说画布放哪儿 */
 function liveTile(sc, d, watch, host) {
   if (!hasVideo(d)) return;
