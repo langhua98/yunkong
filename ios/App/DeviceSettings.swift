@@ -11,7 +11,6 @@ struct DeviceSettings: View {
     @ObservedObject private var video: RemoteVideo
     @EnvironmentObject private var devices: DeviceStore
     @StateObject private var asker = Asker()
-    @StateObject private var jog = GimbalJog()
     @State private var editing = false
     @State private var recording = false
     @State private var deleting = false
@@ -91,16 +90,15 @@ struct DeviceSettings: View {
                 bar("门口收音", c.micGain, "mic_gain", range: 0...200, unit: "%", fallback: 100) { $0.micGain = $1 }
             }
         }
-        if cams.canTurn(device) {
-            SetGroup(title: "转镜头", help: cams.offers(device, "selfcheck") ? "检查的时候，" + around : "") {
-                Row { Text("一下转多少"); Spacer(minLength: 8); GimbalStepPicker() }
-                if cams.offers(device, "selfcheck") { GoRow(title: "检查镜头转动", busy: control.isPending("gimbal", on: n)) { checking = true } }
+        if cams.offers(device, "selfcheck") {
+            SetGroup(title: "转镜头", help: "检查的时候，" + around) {
+                GoRow(title: "检查镜头转动", busy: control.isPending("gimbal", on: n)) { checking = true }
             }
         }
     }
 
     private var around: String {
-        "镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键"
+        "镜头会自己上下左右转一圈，大约 20 秒，这会儿先别动摇杆。转完不会回到原来的位置，要用摇杆"
             + (cams.offers(device, "center") ? "或者「回中」" : "") + "转回来。"
     }
 

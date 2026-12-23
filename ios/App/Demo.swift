@@ -67,7 +67,7 @@ enum Demo {
         guard on else { return }
         let d = UserDefaults.standard
         for k in ["cam.features.前门", "cam.bell.前门", "gimbal.supported.前门", "cam.features.监控", "cam.bell.监控",
-                  "gimbal.supported.监控", "liveStats", "gimbal.step", "actSecs"] { d.removeObject(forKey: k) }
+                  "gimbal.supported.监控", "liveStats", "actSecs"] { d.removeObject(forKey: k) }
         d.set(["info", "torch", "flip"], forKey: "cam.features.云台监控")
         d.set(true, forKey: "cam.norecord.云台监控")
         d.set(true, forKey: "cam.silent.云台监控")
