@@ -35,18 +35,21 @@ final class RemoteControl: ObservableObject {
 
     /// extra：别的字段原样放进指令（比如云台的 action、yaw、pitch）。
     /// 回执、失败都记进事件（EventStore）和设备状态（DeviceStore）。返回 true = 收到了对方的回执。
-    /// quiet：没成功也不弹提示（自动问的，不是人点的）。
+    /// quiet：没成功也不弹提示（自动问的，不是人点的），原因留在 quietNote。heard：拿这一条的回执。
     @discardableResult
     func send(_ action: String, to target: String,
               lens: String? = nil, seconds: Int? = nil, on: Bool? = nil, wait: TimeInterval = 90,
-              extra: [String: Any] = [:], quiet: Bool = false) async -> Bool {
+              extra: [String: Any] = [:], quiet: Bool = false,
+              heard: (([String: Any]) -> Void)? = nil) async -> Bool {
         let s = Store.shared
         let dev = target.trimmingCharacters(in: .whitespaces)
         if Demo.on {
             try? await Task.sleep(nanoseconds: 300_000_000)
             var x = extra
             if let on { x["on"] = on }
-            replies[dev + "/" + action] = Demo.reply(action, dev, x)
+            let r = Demo.reply(action, dev, x)
+            replies[dev + "/" + action] = r
+            heard?(r)
             return true
         }
         func log(_ s: String, target: String = "", action: String = "提示", outcome: ConsoleEvent.Outcome = .failed) {
@@ -116,6 +119,7 @@ final class RemoteControl: ObservableObject {
             }
             guard pending.contains(where: { $0.id == id }) else { return false }   // 被取消了
             if let r {
+                heard?(r)
                 await present(action: action, target: dev, receipt: r, cf: cf,
                               took: Date().timeIntervalSince(sentAt), via: "，走的备用通道", quiet: quiet)
                 return true
@@ -144,6 +148,7 @@ final class RemoteControl: ObservableObject {
                 }
             }
             if let r = got.first(where: { ($0["pending"] as? Bool) != true }) {
+                heard?(r)
                 await present(action: action, target: dev, receipt: r, cf: cf,
                               took: Date().timeIntervalSince(sentAt), via: viaRelay ? "" : "，走的文件信箱", quiet: quiet)
                 return true
@@ -181,16 +186,17 @@ final class RemoteControl: ObservableObject {
          "cam_get": "看设置", "cam_set": "改设置"][action] ?? action
     }
 
+    /// 最近一次悄悄发的没成功是为什么
+    private(set) var quietNote = ""
+
     /// 每台设备每种指令最近一次的回执（「设备名/指令」→ 回执），监控设置页要读里面的 state
     private(set) var replies: [String: [String: Any]] = [:]
     func reply(_ action: String, from target: String) -> [String: Any]? { replies[target + "/" + action] }
 
     private func present(action: String, target: String, receipt: [String: Any], cf: CloudFiles,
                          took: TimeInterval, via: String, quiet: Bool) async {
-        // 云台连着点（或者另一台手机也在点）时，桥接只做最新的一下，前面的回「有新的指令，这下没转」。
         // 这不是出错：只记对方在线，不记「没成功」的事件，也不盖掉云台旁边显示的上一句
-        if action == "gimbal", (receipt["ok"] as? Bool) == false,
-           (receipt["text"] as? String)?.contains("有新的指令") == true {
+        if Self.superseded(action, receipt) {
             DeviceStore.shared.markSeen(target)
             return
         }
@@ -220,6 +226,11 @@ final class RemoteControl: ObservableObject {
         if !ok && !quiet && action != "talk" { Toast.shared.show("\(label(action))：\(Self.firstLine(receipt["text"] as? String ?? "没成功"))") }
     }
 
+    /// 摇杆推着（或者另一台手机也在转）时，桥接只做最新的一下，前面的回「有新的指令，这下没转」
+    nonisolated static func superseded(_ action: String, _ r: [String: Any]) -> Bool {
+        action == "gimbal" && (r["ok"] as? Bool) == false && (r["text"] as? String)?.contains("有新的指令") == true
+    }
+
     /// 对方说没有这个功能（「不支持」，或者列出它「能用的」那些）。只是没成功、没回话的不算
     nonisolated static func lacks(_ r: [String: Any]) -> Bool {
         guard (r["ok"] as? Bool) == false, let t = r["text"] as? String else { return false }
@@ -231,6 +242,8 @@ final class RemoteControl: ObservableObject {
     /// 没收到回执的情况（发不出去、等不到、取消）也记进「最近做过的」，没成功的再弹一句
     private func log(_ s: String, target: String = "", action: String = "提示", outcome: ConsoleEvent.Outcome = .failed,
                      quiet: Bool = false) {
+        if quiet && outcome == .failed { quietNote = s }
+        if quiet && action == "gimbal" { return }   // 摇杆一秒发好几条，不刷屏，由它自己说一次
         EventStore.shared.add(target: target, action: action, text: s, outcome: outcome, image: nil)
         guard outcome == .failed, !quiet, action != "talk" else { return }
         let name = label(action) + "："

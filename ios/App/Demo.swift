@@ -1,8 +1,9 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
 // 演示模式：只在启动参数里有 -demo 时打开（GitHub 上用模拟器截图、自动点一遍用，正常打开 App 永远不会进来）。
-// 放几台假设备、假状态、假录像；不连云盘、不发指令、不存东西。
+// 放几台假设备、假状态、假录像；不连云盘、不发指令；点「存到相册」存的是一秒的假录像。
 // 画面用 ios/scripts/demo/ 里的图（自己做的三维场景，只放进模拟器版），没有图就用代码画一间屋子。
 // -screen home | home4（四台）| only（只有画面、能转的摄像头）| device | past | pad | live | tall（竖着全屏）| liveset | phone | om（大疆云台）| set | zones | recset | monitor
 //         | feed | events | detail | settings | add：一打开就停在哪一页。
@@ -67,8 +68,8 @@ enum Demo {
         guard on else { return }
         let d = UserDefaults.standard
         for k in ["cam.features.前门", "cam.bell.前门", "gimbal.supported.前门", "cam.features.监控", "cam.bell.监控",
-                  "gimbal.supported.监控", "liveStats", "gimbal.step", "actSecs"] { d.removeObject(forKey: k) }
-        d.set([String](), forKey: "cam.features.云台监控")
+                  "gimbal.supported.监控", "liveStats", "actSecs"] { d.removeObject(forKey: k) }
+        d.set(["info", "torch", "flip"], forKey: "cam.features.云台监控")
         d.set(true, forKey: "cam.norecord.云台监控")
         d.set(true, forKey: "cam.silent.云台监控")
         d.set(true, forKey: "gimbal.supported.云台监控")
@@ -77,6 +78,31 @@ enum Demo {
         d.set(true, forKey: "gimbal.supported.前门")
         d.set(false, forKey: "gimbal.supported.监控")
         d.set(screen == "live", forKey: "liveStats")
+    }
+
+    /// 真的一小段 mp4（1 秒），自动点一遍的时候试「存到相册」
+    static func clip() async -> URL? {
+        let to = FileManager.default.temporaryDirectory.appendingPathComponent("demo-\(UUID().uuidString.prefix(6)).mp4")
+        guard let w = try? AVAssetWriter(outputURL: to, fileType: .mp4) else { return nil }
+        let i = AVAssetWriterInput(mediaType: .video, outputSettings: [AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 360])
+        let a = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: i, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 360])
+        w.add(i)
+        guard w.startWriting() else { return nil }
+        w.startSession(atSourceTime: .zero)
+        for n in 0..<15 {
+            while !i.isReadyForMoreMediaData { try? await Task.sleep(nanoseconds: 10_000_000) }
+            var made: CVPixelBuffer?
+            guard let pool = a.pixelBufferPool, CVPixelBufferPoolCreatePixelBuffer(nil, pool, &made) == kCVReturnSuccess, let b = made else { return nil }
+            CVPixelBufferLockBaseAddress(b, [])
+            if let p = CVPixelBufferGetBaseAddress(b) { memset(p, Int32(60 + n * 8), CVPixelBufferGetDataSize(b)) }
+            CVPixelBufferUnlockBaseAddress(b, [])
+            a.append(b, withPresentationTime: CMTime(value: CMTimeValue(n), timescale: 15))
+        }
+        i.markAsFinished()
+        await w.finishWriting()
+        return w.status == .completed ? to : nil
     }
 
     /// 假的回话
@@ -89,7 +115,7 @@ enum Demo {
                                               "ring_volume": 80, "mic_gain": 120, "color_night": false, "track": true, "guard": true,
                                               "zones": [["x1": 20, "y1": 30, "x2": 82, "y2": 96]]] as [String: Any]]
             }
-            if dev == "云台监控" { return ["ok": true, "state": ["features": [String]()] as [String: Any]] }
+            if dev == "云台监控" { return ["ok": true, "state": ["features": ["info", "torch", "flip"], "night": false, "flip": false] as [String: Any]] }
             return ["ok": true, "state": ["brightness": 50, "contrast": 55, "led": false, "night": false] as [String: Any]]
         case "gimbal": return ["ok": ["前门", "云台监控", "Vania"].contains(dev), "text": "转好了"]
         case "info": return ["ok": true, "text": "电量：64%（在充电）"]

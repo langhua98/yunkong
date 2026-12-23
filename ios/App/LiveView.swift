@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// 全屏看：打开就转横屏，也能转成竖屏（画面在上、方向盘在中间、说话在下面）。
+// 全屏看：打开就转横屏，也能转成竖屏（画面在上、摇杆在中间、说话在下面）。
 // 和首页、设备页看的是同一路（LiveHub），进出画面不断。
 // 4 秒不碰，按钮自己收起来；点一下画面收起 / 出来，两指捏合放大，点两下还原。
 
@@ -139,32 +139,35 @@ struct LiveView: View {
                         GlassButton(on ? "speaker.wave.2.fill" : "speaker.slash.fill", on ? "静音" : "打开声音") { LiveHub.shared.toggleSound(device) }
                     }
                 }
-                if stats {   // 横屏时左下角是方向盘，往右让开
+                if stats {   // 横屏时左下角是摇杆，往右让开
                     HStack { numbers; Spacer(minLength: 0) }.padding(.leading, wide && turns ? 188 : 0)
                 }
                 Spacer(minLength: 0)
             }
             .padding(.top, 14)
             if wide {
-                if turns { pad(168).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading) }
+                if turns { pad(168, wide: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading) }
                 keys(wide: true).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
             } else {
+                let top = cam ? 72 + size.width * 9 / 16 : 0
                 VStack(spacing: 22) {
                     Spacer(minLength: 0)
-                    if turns { pad(188); Spacer(minLength: 0) }
+                    if turns { pad(min(208, max(150, size.height - top - 210)), wide: false); Spacer(minLength: 0) }
                     keys(wide: false)
                 }
-                .padding(.top, cam ? 72 + size.width * 9 / 16 : 0)
+                .padding(.top, top)
             }
         }
         .padding(.horizontal, 18).padding(.bottom, 14)
         .simultaneousGesture(TapGesture().onEnded { touched = Date() })
     }
 
-    private func pad(_ s: CGFloat) -> some View {
-        VStack(spacing: 12) {
-            Dial(device: device, jog: jog, size: s, dark: true)
-            GimbalStepPicker()
+    private func pad(_ s: CGFloat, wide: Bool) -> some View {
+        let mid = cams.offers(device, "center")
+        return HStack(alignment: wide ? .bottom : .center, spacing: 12) {
+            if mid && !wide { Color.clear.frame(width: 44, height: 1) }   // 让摇杆在正中间
+            Stick(device: device, jog: jog, size: s, dark: true)
+            MidButton(device: device, jog: jog, dark: true)
         }
     }
 

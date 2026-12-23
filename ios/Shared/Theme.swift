@@ -28,7 +28,7 @@ enum Theme {
     static let card = Color(dark: 0x131d30, light: 0xffffff)
     /// 白底页面上的卡片
     static let inset = Color(dark: 0x131d30, light: 0xf4f7fc)
-    /// 方向盘那块的底
+    /// 摇杆那块的底
     static let pad = Color(dark: 0x131d30, light: 0xedf3fd)
     /// 浅蓝：没按下的按钮、说明
     static let tint = Color(dark: 0x142a52, light: 0xe6effe)
@@ -47,7 +47,7 @@ enum Theme {
     // 时间条：有录像、有动静（有人来用 fill）
     static let rec = Color(dark: 0x1a3462, light: 0xd3e3fc)
     static let mid = Color(dark: 0x3f78cf, light: 0x6ea3f3)
-    // 方向盘
+    // 摇杆
     static let disc = Color(dark: 0x1e2c49, light: 0xf9fbff)
     static let hub = Color(dark: 0x121b2e, light: 0xe6effe)
     // 不对劲

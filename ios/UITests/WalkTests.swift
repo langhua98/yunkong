@@ -24,6 +24,27 @@ final class WalkTests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 10), .completed, "没消失：\(what)", file: file, line: line)
     }
 
+    /// 点「存到相册」，第一次会问能不能往相册里加：点允许。真的存进去了才会说「存到相册了」
+    private func saveToAlbum() {
+        let b = app.buttons["存到相册"]
+        see(b, "存到相册")
+        b.tap()
+        let ask = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons
+            .matching(NSPredicate(format: "label IN %@", ["允许", "好", "Allow", "OK", "Allow Access"])).firstMatch
+        if ask.waitForExistence(timeout: 8) { ask.tap() }
+        see(app.staticTexts["存到相册了"], "真的存进相册")
+    }
+
+    /// 推着摇杆不放 secs 秒：右、上为正
+    private func shove(_ x: CGFloat, _ y: CGFloat, _ secs: TimeInterval, _ way: String, file: StaticString = #filePath, line: UInt = #line) {
+        let stick = any("转镜头的摇杆")
+        let a = stick.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)), b = stick.coordinate(withNormalizedOffset: CGVector(dx: 0.5 + x * 0.3, dy: 0.5 - y * 0.3))
+        a.press(forDuration: 0.05, thenDragTo: b, withVelocity: .fast, thenHoldForDuration: secs)
+        let said = stick.value as? String ?? ""
+        let turns = Int(said.replacingOccurrences(of: "往\(way)转了 ", with: "").replacingOccurrences(of: " 下", with: "")) ?? 0
+        XCTAssertGreaterThanOrEqual(turns, 2, "推着不放要一直转：\(said)", file: file, line: line)
+    }
+
     /// 等它停稳：读到设置以后各行高低会变，没停就点会点空
     private func still(_ e: XCUIElement) {
         var last = CGRect.null
@@ -53,7 +74,8 @@ final class WalkTests: XCTestCase {
         see(any("event-door-1024"), "今天来的人")
         any("event-door-1024").tap()
         see(any("stage-past"), "录像")
-        see(app.buttons["存下来"], "存下来")
+        see(app.buttons["分享"], "分享")
+        saveToAlbum()
         app.buttons["回到现在"].tap()
         see(any("stage-live"), "现在的画面")
         see(app.buttons["按住说话"], "按住说话")
@@ -85,13 +107,14 @@ final class WalkTests: XCTestCase {
         open("-screen", "device")
         see(app.buttons["按住说话"], "按住说话", 60)
         app.buttons["转镜头"].tap()
-        see(app.buttons["往左"], "方向盘")
-        app.buttons["往左"].tap()
-        app.buttons["往上"].tap()
-        app.buttons["中"].tap()
-        XCTAssertTrue(app.buttons["中"].isSelected)
+        let stick = any("转镜头的摇杆")
+        see(stick, "摇杆")
+        XCTAssertFalse(app.buttons["回中"].exists, "门铃没有回中")
+        shove(-1, 0, 1.6, "左")
+        shove(0, 1, 1, "上")
+        see(app.buttons["按住说话"], "上下推的时候页面不跟着滚")
         app.buttons["转镜头"].tap()
-        gone(app.buttons["往左"], "方向盘")
+        gone(stick, "摇杆")
         app.buttons["按住说话"].press(forDuration: 1.5)
         see(app.buttons["按住说话"], "松手以后还在")
         app.buttons["补光灯"].tap()
@@ -112,20 +135,28 @@ final class WalkTests: XCTestCase {
         gone(any("event-door-1024"), "删掉的那张卡片")
     }
 
-    /// 只有实时画面、能转的摄像头：没有录像、夜视、声音、自检，不摆没用的按钮
+    /// 云台监控：能看、能转、有夜视和翻转；没有录像、声音、说话、1080P，不摆没用的按钮
     func testOnlyLive() {
         open("-screen", "only")
         see(app.staticTexts["这台只有实时画面，没有录像"], "说一声没有录像", 60)
         see(app.buttons["截图"].firstMatch, "截图")
-        for t in ["夜视", "按住说话", "静音", "打开声音"] { XCTAssertFalse(app.buttons[t].exists, "不该有：\(t)") }
+        see(app.buttons["夜视"].firstMatch, "夜视")
+        for t in ["按住说话", "静音", "打开声音"] { XCTAssertFalse(app.buttons[t].exists, "不该有：\(t)") }
         XCTAssertFalse(any("timeline").exists, "不该有时间条")
         app.buttons["转镜头"].tap()
-        see(app.buttons["往左"], "方向盘")
-        app.buttons["往左"].tap()
+        see(any("转镜头的摇杆"), "摇杆")
+        shove(1, 0, 1.6, "右")
+        see(app.buttons["回中"], "回中")
+        app.buttons["回中"].tap()
         app.navigationBars.buttons["设置"].firstMatch.tap()
         see(app.navigationBars["云台监控的设置"], "它的设置")
-        see(app.staticTexts["一下转多少"].firstMatch, "转镜头的设置")
-        XCTAssertFalse(any("检查镜头转动").exists, "不会自检的不该有")
+        see(app.switches.containing(NSPredicate(format: "label CONTAINS '画面翻转'")).firstMatch, "画面翻转")
+        XCTAssertFalse(app.buttons["录像"].exists, "不该有录像设置")
+        for t in ["1080P", "亮度"] {
+            XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", t)).firstMatch.exists, "不该有：\(t)")
+        }
+        app.buttons.containing(NSPredicate(format: "label CONTAINS '检查镜头转动'")).firstMatch.tap()
+        see(app.buttons["开始"], "自检前先问一声")
     }
 
     /// 这台的设置：开关、滑块、看哪些地方

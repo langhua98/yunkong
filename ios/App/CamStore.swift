@@ -98,6 +98,11 @@ final class CamStore: ObservableObject {
         await probe(n)
     }
 
+    /// 回执里带的最新状态（夜视 night、翻转 flip）：按它说的显示，别的手机改过也不会反着来。没带是 nil
+    static func told(_ r: [String: Any]?, _ key: String) -> Bool? {
+        (r?[key] as? Bool) ?? ((r?["state"] as? [String: Any])?[key] as? Bool)
+    }
+
     /// 改设置。回 ok 才改这边的值；返回对方回的话（没回、没成功是 nil）
     @discardableResult
     func set(_ name: String, _ args: [String: Any], _ apply: (inout CamSettings) -> Void = { _ in }) async -> String? {
@@ -106,6 +111,7 @@ final class CamStore: ObservableObject {
               let r = rc.reply("cam_set", from: name), (r["ok"] as? Bool) == true else { return nil }
         var c = of(name)
         apply(&c)
+        if let f = Self.told(r, "flip") { c.flip = f }
         all[name] = c
         let text = (r["text"] as? String) ?? ""
         if text.contains("下次") { Toast.shared.show(RemoteControl.firstLine(text)) }   // 门铃睡着：存好了，下次醒来生效
@@ -122,7 +128,7 @@ final class CamStore: ObservableObject {
         guard await rc.send("torch", to: n, on: on, wait: d.isDoor ? 30 : 90) else { return }
         let r = rc.reply("torch", from: n)
         guard (r?["ok"] as? Bool) ?? true else { return }
-        DeviceStore.shared.setTorch(on, for: n)
+        DeviceStore.shared.setTorch(Self.told(r, "night") ?? on, for: n)
         blip(d, r?["text"] as? String ?? "")
     }
 
@@ -148,6 +154,23 @@ final class CamStore: ObservableObject {
     func canTurn(_ d: Device) -> Bool {
         guard d.kind == .camera else { return false }
         return turns[d.name] ?? (UserDefaults.standard.object(forKey: Self.key(d.name)) as? Bool) ?? false
+    }
+
+    /// 按了、对方说没有的（「设备名/动作」）
+    @Published private var refused: Set<String> = []
+
+    /// 有没有回中（center）、自检（selfcheck）：能转的摄像头都有，只是门铃没有回中。
+    /// 按了对方说没有的收起来，下次打开 App 再摆
+    func offers(_ d: Device, _ action: String) -> Bool {
+        guard canTurn(d), !refused.contains(d.name + "/" + action) else { return false }
+        let c = of(d.name)
+        return action != "center" || (c.features != nil && !c.says("settings"))
+    }
+
+    /// 云台回了话：说没有这个动作的记下来
+    func heard(_ name: String, _ action: String, _ r: [String: Any]?) {
+        guard ["center", "selfcheck"].contains(action), let r, RemoteControl.lacks(r) else { return }
+        refused.insert(name + "/" + action)
     }
 
     /// 问一次「云台状态」：门铃回 ok，普通监控回「不支持」，结果记在手机上。能转的以后不再问；

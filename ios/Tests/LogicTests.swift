@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Yunkong
 
@@ -117,10 +118,71 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(Device(name: "A", kind: .android).records); XCTAssertFalse(Device(name: "V", kind: .iphone).records)
     }
 
-    func testGimbalStep() {
-        let door = GimbalJog.args(Device(name: "前门", kind: .camera), x: -1, y: 0, step: .small)
-        XCTAssertEqual(door["action"] as? String, "turn"); XCTAssertEqual(door["yaw"] as? Double, -5)
-        let om = GimbalJog.args(Device(name: "V", kind: .iphone), x: 0, y: 1, step: .medium)
-        XCTAssertEqual(om["action"] as? String, "move"); XCTAssertEqual(om["ms"] as? Int, 500)
+    /// 云台监控的回中、自检；回执里带的状态
+    @MainActor func testCenter() {
+        let d = UserDefaults.standard, cams = CamStore.shared
+        let cam = Device(name: "测试能转", kind: .camera), bell = Device(name: "测试门铃", kind: .camera), still = Device(name: "测试不能转", kind: .camera)
+        defer { for n in ["测试能转", "测试门铃", "测试不能转"] { d.removeObject(forKey: "cam.features." + n); d.removeObject(forKey: "gimbal.supported." + n) } }
+        d.set(["info", "torch", "flip"], forKey: "cam.features.测试能转"); d.set(true, forKey: "gimbal.supported.测试能转")
+        d.set(["torch", "quality", "settings"], forKey: "cam.features.测试门铃"); d.set(true, forKey: "gimbal.supported.测试门铃")
+        d.set(["info"], forKey: "cam.features.测试不能转")
+        XCTAssertTrue(cam.hasLamp); XCTAssertFalse(cams.of(cam.name).has("quality"))   // 没报 quality 就没有 1080P
+        XCTAssertTrue(cams.offers(cam, "center")); XCTAssertTrue(cams.offers(cam, "selfcheck"))
+        XCTAssertFalse(cams.offers(bell, "center")); XCTAssertTrue(cams.offers(bell, "selfcheck"))
+        XCTAssertFalse(cams.offers(still, "center")); XCTAssertFalse(cams.offers(still, "selfcheck"))
+        cams.heard(cam.name, "center", ["ok": false, "text": "正在转，等一下"])
+        XCTAssertTrue(cams.offers(cam, "center"))
+        cams.heard(cam.name, "center", ["ok": false, "text": "不支持"])
+        XCTAssertFalse(cams.offers(cam, "center")); XCTAssertTrue(cams.offers(cam, "selfcheck"))
+        XCTAssertEqual(CamStore.told(["ok": true, "flip": true], "flip"), true)
+        XCTAssertEqual(CamStore.told(["ok": true, "state": ["night": false]], "night"), false)
+        XCTAssertNil(CamStore.told(["ok": true, "text": "好了"], "flip"))
+    }
+
+    /// 存相册前：看开头认格式、后缀不对的改过来、换个壳还是好的
+    func testClipFile() async throws {
+        let made = await Demo.clip()
+        let f = try XCTUnwrap(made)
+        XCTAssertEqual(ClipSaver.kind(f), "mp4")
+        let odd = f.deletingPathExtension().appendingPathExtension("mov")
+        try? FileManager.default.removeItem(at: odd)
+        try FileManager.default.copyItem(at: f, to: odd)
+        let fixed = await ClipSaver.file(odd)
+        XCTAssertEqual(fixed?.pathExtension, "mp4")
+        let again = await ClipSaver.convert(f, AVAssetExportPresetPassthrough)
+        XCTAssertEqual(again.flatMap { ClipSaver.kind($0) }, "mp4")
+        let text = f.deletingPathExtension().appendingPathExtension("txt")
+        try Data("不是录像，只是一句话".utf8).write(to: text)
+        XCTAssertNil(ClipSaver.kind(text))
+        let junk = await ClipSaver.convert(text, AVAssetExportPresetPassthrough)
+        XCTAssertNil(junk)
+    }
+
+    /// 摇杆：推着一小步一小步接着发，推得多发得密，松手就停
+    func testStick() {
+        func run(_ s: StickPlan.Style, _ x: Double, _ y: Double, _ secs: Double, flying: Int = 0) -> [StickPlan.Move] {
+            var p = StickPlan(style: s), out: [StickPlan.Move] = []
+            p.aim(x, y, at: 100)
+            for i in 1...max(1, Int(secs * 20)) { if let m = p.next(at: 100 + Double(i) * 0.05, flying: flying) { out.append(m) } }
+            if let m = p.release(at: 100.01 + secs, flying: flying) { out.append(m) }
+            XCTAssertNil(p.next(at: 200, flying: 0))   // 松手以后没有了
+            return out
+        }
+        let door = run(.bell, -1, 0, 3)
+        XCTAssertTrue((5...7).contains(door.count), "\(door)"); XCTAssertTrue(door.allSatisfy { $0 == .yaw(-10) }, "\(door)")
+        let soft = run(.bell, 0, 0.35, 3)
+        XCTAssertTrue((4...6).contains(soft.count), "\(soft)"); XCTAssertTrue(soft.allSatisfy { $0 == .pitch(5) }, "\(soft)")
+        let cam = run(.cam, 1, 0, 3)
+        XCTAssertEqual(cam.last, .stop); XCTAssertTrue((6...8).contains(cam.count), "\(cam)"); XCTAssertEqual(cam.first, .yaw(5))
+        XCTAssertEqual(run(.cam, 0.8, 0, 0.05), [.yaw(5)])       // 轻轻一拨：转一小步，不发停
+        XCTAssertEqual(run(.cam, 0.1, 0.1, 2), [])               // 没推开
+        XCTAssertEqual(run(.bell, 1, 0, 2, flying: 4), [])       // 路上已经有 4 条
+        let slant = run(.bell, -0.7, -0.7, 3)
+        XCTAssertTrue(slant.contains(.yaw(-10)) && slant.contains(.pitch(-10)), "\(slant)")
+        XCTAssertFalse(run(.bell, 1, 0.2, 2).contains { if case .pitch = $0 { return true }; return false })   // 偏一点点不带上下
+        XCTAssertEqual(run(.om, 0, 1, 0.4, flying: 0).first, .run(yaw: 0, pitch: 30))
+        XCTAssertEqual(run(.om, 0, 1, 2, flying: 1), [])
+        XCTAssertEqual(StickPlan.Move.yaw(-5).args["action"] as? String, "turn")
+        XCTAssertTrue(RemoteControl.superseded("gimbal", ["ok": false, "text": "有新的指令，这下没转"]))
     }
 }
