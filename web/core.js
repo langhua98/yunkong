@@ -41,7 +41,7 @@ const relayMissing = e => e instanceof ApiError && [404, 405, 501].includes(e.st
 /** 连不上云盘（家里电脑关机、Tailscale 掉线）：fetch 直接抛 TypeError，或者网关 5xx */
 const cloudDown = e => !(e instanceof ApiError) || e.status >= 500;
 
-async function api(method, path, { query, body, json = true, timeout = 60000, as = "json" } = {}) {
+async function api(method, path, { query, body, json = true, timeout = 60000, as = "json", signal, progress } = {}) {
   const u = new URL(cfg.base + "/api/agent/v1" + path);
   for (const [k, v] of Object.entries(query || {})) u.searchParams.set(k, v);
   const headers = { Authorization: "Bearer " + cfg.token };
@@ -52,6 +52,7 @@ async function api(method, path, { query, body, json = true, timeout = 60000, as
   }
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeout);
+  if (signal) { if (signal.aborted) ctl.abort(); signal.addEventListener("abort", () => ctl.abort(), { once: true }); }
   let res;
   try {
     res = await fetch(u, { method, headers, body: data, signal: ctl.signal, cache: "no-store" });
@@ -60,6 +61,15 @@ async function api(method, path, { query, body, json = true, timeout = 60000, as
     let msg = "";
     try { const j = await res.json(); msg = j.message || j.error || ""; } catch { /* 不是 JSON */ }
     throw new ApiError(res.status, `云盘 ${res.status}${msg ? "：" + msg : ""}`);
+  }
+  if (as === "blob" && progress && res.body) {   // 边下边报：下了多少、一共多少（不知道是 0）
+    const all = Number(res.headers.get("content-length")) || 0, r = res.body.getReader(), parts = [];
+    for (let n = 0; ;) {
+      const { done, value } = await r.read();
+      if (done) { if (all && n < all) throw new TypeError("没下完"); break; }
+      parts.push(value); n += value.length; progress(n, all);
+    }
+    return new Blob(parts, { type: res.headers.get("content-type") || "" });
   }
   if (as === "blob") return res.blob();
   if (as === "text") return res.text();
@@ -81,10 +91,10 @@ const cloud = {
     try { return (await api("GET", "/items", { query: { path, limit: String(limit) } })).children || []; }
     catch (e) { if (e instanceof ApiError && e.status === 404) return []; throw e; }
   },
-  async read(path) {
+  async read(path, { signal, progress } = {}) {
     const it = await this.item(path);
     if (!it || it.is_folder || it.type === "folder") return null;
-    return api("GET", `/items/${it.id}/content`, { as: "blob", timeout: 600000 });
+    return api("GET", `/items/${it.id}/content`, { as: "blob", timeout: 600000, signal, progress });
   },
   /** 视频走 Hugging Face 中转的地址（边下边放）；没配中转时 null */
   async streamURL(path) {

@@ -232,8 +232,57 @@ class Viewer {
     const g = this.got, e = this.e;
     if (!g) return toast("还没取到，等一下再点");
     const name = `${this.d.name}-${fmt.key(new Date(this.head))}-${fmt.hms(new Date(e ? +e.at : this.seg.at)).replace(/:/g, "")}.${e && e.sound ? "wav" : "mp4"}`;
-    sheet("存下来", () => [h("p", { class: "note" }, e ? `${fmt.day(e.at)} ${fmt.hm(e.at)}，${what(e, this.d)}` : `${fmt.day(new Date(this.seg.at))} ${fmt.hm(new Date(this.seg.at))} 开始的一段`), saveRow(g.url, name, g.blob)], { cls: "small" });
+    const path = e ? e.uploaded : this.seg.path;
+    keepSheet({
+      name, sound: !!(e && e.sound), blob: g.blob || g.whole, size: e ? e.size : 0,
+      about: e ? `${fmt.day(e.at)} ${fmt.hm(e.at)}，${what(e, this.d)}` : `${fmt.day(new Date(this.seg.at))} ${fmt.hm(new Date(this.seg.at))} 开始的一段`,
+      get: async opt => {
+        const b = path && await cloud.read(path, opt) || e && ((await this.m.fetch(e)) || {}).blob;   // 还没传上云盘的问设备要
+        if (b) g.whole = b;
+        return b;
+      },
+    });
   }
+}
+
+/** iPhone、iPad：网页自己写不了相册，要点系统菜单里的「存储视频」。别的下载下来就在相册（下载）里 */
+const appleTouch = /iPhone|iPad|iPod/.test(navigator.userAgent) || /Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1;
+const saveWord = sound => sound ? "存下来" : appleTouch || matchMedia("(pointer: coarse)").matches ? "存到相册" : "下载";
+/** 把一段录像存到相册。边下边放的手里没有整段：打开就开始下，下好了按钮才亮（分享菜单只能在点的那一下打开） */
+function keepSheet({ name, about, sound, blob, size, get }) {
+  sheet(saveWord(sound), (sc, close) => {
+    const stop = new AbortController(), out = h("div", { class: "keep" });
+    sc.leave(() => stop.abort());
+    const ready = b => {
+      const file = new File([b], name, { type: sound ? "audio/wav" : "video/mp4" });
+      const can = !!(navigator.canShare && navigator.share && navigator.canShare({ files: [file] }));
+      const share = () => navigator.share({ files: [file] }).then(close, err => { if (err.name !== "AbortError") toast("没打开分享，用「下载」试试"); });
+      const down = () => { saveBlob(file, name); toast(saveWord(sound) === "存到相册" && !appleTouch ? "存好了，相册的「下载」里能看到" : "下载好了"); close(); };
+      const album = can && appleTouch && !sound;
+      out.replaceChildren(...clean([
+        album && h("p", { class: "note" }, "点了以后，在弹出的菜单里选", h("b", {}, "「存储视频」"), "。"),
+        album ? btn("存到相册", share, "block primary") : btn(saveWord(sound) === "存到相册" ? "存到手机" : "下载", down, "block primary"),
+        album ? btn("下载", down, "block") : can && btn("分享…", share, "block")]));
+    };
+    const load = async () => {
+      const bar = h("i"), text = h("span", {}, "正在取这一段…");
+      out.replaceChildren(h("div", { class: "keep-bar", role: "progressbar", "aria-label": "下载进度", "aria-valuemin": "0", "aria-valuemax": "100" }, bar), h("p", { class: "note" }, text));
+      const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + " MB";
+      let b = null, err = "";
+      try {
+        b = await get({ signal: stop.signal, progress: (n, all) => {
+          all ||= size; const p = all ? Math.min(100, Math.round(n / all * 100)) : 0;
+          bar.style.width = p + "%"; bar.parentNode.setAttribute("aria-valuenow", p);
+          text.textContent = all ? `正在下载 ${mb(n)} / ${mb(all)}` : `正在下载 ${mb(n)}`;
+        } });
+      } catch (e) { err = why(e); }
+      if (sc.dead) return;
+      if (b) return ready(b);
+      out.replaceChildren(h("p", { class: "note" }, "没下下来" + (err ? `（${err}）` : "") + "。"), btn("再试一次", load, "block primary"));
+    };
+    blob ? ready(blob) : load();
+    return [h("p", { class: "note" }, about), out];
+  }, { cls: "small" });
 }
 
 /** 画面。实时的画布、上次的画面、录像、上面的字和按钮叠在一起。buttons(vw) 给画面上的按钮 */

@@ -71,6 +71,7 @@ button, .button {
 button:active:not(:disabled), a.room:active { opacity: .75; }
 button:disabled { opacity: .4; cursor: default; }
 .primary { background: var(--fill); color: #fff; }
+.keep { display: grid; gap: 10px; margin-top: 14px; } .keep-bar { height: 8px; border-radius: 4px; background: var(--tint); overflow: hidden; } .keep-bar i { display: block; height: 100%; width: 0; border-radius: inherit; background: var(--fill); transition: width .2s; }
 .soft { background: var(--tint); color: var(--blue); }
 .danger { color: var(--bad); } .danger.fill { background: #c81e14; color: #fff; }
 .block { width: 100%; } .small { font-size: 15px; padding: 5px 14px; min-height: 38px; }

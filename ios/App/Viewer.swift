@@ -1,4 +1,5 @@
 import AVFoundation
+import Photos
 import SwiftUI
 import UIKit
 
@@ -31,7 +32,7 @@ final class Viewer: ObservableObject {
     /// 每天录了哪些（问过的）
     @Published private(set) var recs: [String: RecDay] = [:]
     @Published private(set) var asking: Set<String> = []
-    /// 正在放的文件（存下来用）
+    /// 正在放的文件（存到相册用）
     private(set) var url: URL?
 
     private let aux = RemoteMonitor()   // 问时间轴用，它的提示不和列表的混在一起
@@ -166,7 +167,7 @@ final class Viewer: ObservableObject {
             fail = e.thumb == nil ? "这次没有录像" : "这次只拍了照片，没有录像"
             return
         }
-        guard !Demo.on else { return }
+        guard !Demo.on else { Task { url = await Demo.clip() }; return }
         Task {
             let got = await m.open(e)
             guard g == gen else { return }
@@ -336,21 +337,65 @@ final class Viewer: ObservableObject {
     }
 }
 
-// MARK: 存下来
+// MARK: 存到相册
 
 /// 把正在放的这段存到相册或者分享出去（边下边放的先整段下到手机）
-@MainActor
 enum ClipSaver {
+    enum Result: Equatable { case saved, denied, failed(String) }
+
+    /// 手机上的文件，后缀和里面的格式对得上（相册、分享都看后缀）
     static func file(_ u: URL) async -> URL? {
-        if u.isFileURL { return u }
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
-        return await CloudFiles.downloadStream(u, to: tmp) ? tmp : nil
+        var f = u
+        if !u.isFileURL {
+            f = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+            guard await CloudFiles.downloadStream(u, to: f) else { return nil }
+        }
+        guard let ext = kind(f), ext != f.pathExtension.lowercased() else { return f }
+        let to = FileManager.default.temporaryDirectory.appendingPathComponent(f.deletingPathExtension().lastPathComponent + "." + ext)
+        try? FileManager.default.removeItem(at: to)
+        guard (try? FileManager.default.copyItem(at: f, to: to)) != nil else { return f }
+        if f != u { try? FileManager.default.removeItem(at: f) }
+        return to
     }
 
-    static func album(_ u: URL) async -> String {
-        guard let f = await file(u) else { return "没下下来，等一会儿再试" }
-        guard UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(f.path) else { return "这段存不进相册，用「分享」试试" }
-        UISaveVideoAtPathToSavedPhotosAlbum(f.path, nil, nil, nil)
-        return "存到相册了"
+    /// 看文件开头认格式：mp4、mov、wav；认不出是 nil
+    static func kind(_ f: URL) -> String? {
+        guard let h = try? FileHandle(forReadingFrom: f) else { return nil }
+        defer { try? h.close() }
+        guard let d = try? h.read(upToCount: 12), d.count == 12 else { return nil }
+        let head = String(decoding: d[0..<4], as: UTF8.self), box = String(decoding: d[4..<8], as: UTF8.self), brand = String(decoding: d[8..<12], as: UTF8.self)
+        if box == "ftyp" { return brand == "qt  " ? "mov" : "mp4" }
+        return head == "RIFF" && brand == "WAVE" ? "wav" : nil
+    }
+
+    /// 真的存进去了才算 saved
+    static func album(_ u: URL) async -> Result {
+        let ok = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+        guard ok == .authorized || ok == .limited else { return .denied }
+        guard let f = await file(u) else { return .failed("没下下来，等一会儿再试") }
+        defer { if f != u { try? FileManager.default.removeItem(at: f) } }
+        if UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(f.path), await add(f) { return .saved }
+        // 相册不认这个格式：转一下再存。先只换壳（快），不行再重新压
+        for preset in [AVAssetExportPresetPassthrough, AVAssetExportPresetHighestQuality] {
+            guard let g = await convert(f, preset) else { continue }
+            defer { try? FileManager.default.removeItem(at: g) }
+            if await add(g) { return .saved }
+        }
+        return .failed("这段相册不认，点「分享」存到「文件」里")
+    }
+
+    private static func add(_ f: URL) async -> Bool {
+        (try? await PHPhotoLibrary.shared().performChanges {
+            PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: f, options: nil)
+        }) != nil
+    }
+
+    static func convert(_ f: URL, _ preset: String) async -> URL? {
+        guard let s = AVAssetExportSession(asset: AVURLAsset(url: f), presetName: preset) else { return nil }
+        let to = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp4")
+        s.outputURL = to
+        s.outputFileType = .mp4
+        await s.export()
+        return s.status == .completed ? to : nil
     }
 }

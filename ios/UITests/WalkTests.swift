@@ -24,6 +24,17 @@ final class WalkTests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 10), .completed, "没消失：\(what)", file: file, line: line)
     }
 
+    /// 点「存到相册」，第一次会问能不能往相册里加：点允许。真的存进去了才会说「存到相册了」
+    private func saveToAlbum() {
+        let b = app.buttons["存到相册"]
+        see(b, "存到相册")
+        b.tap()
+        let ask = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons
+            .matching(NSPredicate(format: "label IN %@", ["允许", "好", "Allow", "OK", "Allow Access"])).firstMatch
+        if ask.waitForExistence(timeout: 8) { ask.tap() }
+        see(app.staticTexts["存到相册了"], "真的存进相册")
+    }
+
     /// 推着摇杆不放 secs 秒：右、上为正
     private func shove(_ x: CGFloat, _ y: CGFloat, _ secs: TimeInterval, _ way: String, file: StaticString = #filePath, line: UInt = #line) {
         let stick = any("转镜头的摇杆")
@@ -63,7 +74,8 @@ final class WalkTests: XCTestCase {
         see(any("event-door-1024"), "今天来的人")
         any("event-door-1024").tap()
         see(any("stage-past"), "录像")
-        see(app.buttons["存下来"], "存下来")
+        see(app.buttons["分享"], "分享")
+        saveToAlbum()
         app.buttons["回到现在"].tap()
         see(any("stage-live"), "现在的画面")
         see(app.buttons["按住说话"], "按住说话")

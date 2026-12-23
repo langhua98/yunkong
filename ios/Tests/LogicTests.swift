@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import Yunkong
 
@@ -136,6 +137,25 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(CamStore.told(["ok": true, "flip": true], "flip"), true)
         XCTAssertEqual(CamStore.told(["ok": true, "state": ["night": false]], "night"), false)
         XCTAssertNil(CamStore.told(["ok": true, "text": "好了"], "flip"))
+    }
+
+    /// 存相册前：看开头认格式、后缀不对的改过来、换个壳还是好的
+    func testClipFile() async throws {
+        let made = await Demo.clip()
+        let f = try XCTUnwrap(made)
+        XCTAssertEqual(ClipSaver.kind(f), "mp4")
+        let odd = f.deletingPathExtension().appendingPathExtension("mov")
+        try? FileManager.default.removeItem(at: odd)
+        try FileManager.default.copyItem(at: f, to: odd)
+        let fixed = await ClipSaver.file(odd)
+        XCTAssertEqual(fixed?.pathExtension, "mp4")
+        let again = await ClipSaver.convert(f, AVAssetExportPresetPassthrough)
+        XCTAssertEqual(again.flatMap { ClipSaver.kind($0) }, "mp4")
+        let text = f.deletingPathExtension().appendingPathExtension("txt")
+        try Data("不是录像，只是一句话".utf8).write(to: text)
+        XCTAssertNil(ClipSaver.kind(text))
+        let junk = await ClipSaver.convert(text, AVAssetExportPresetPassthrough)
+        XCTAssertNil(junk)
     }
 
     /// 摇杆：推着一小步一小步接着发，推得多发得密，松手就停

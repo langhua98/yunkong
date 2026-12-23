@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 // 一台设备：画面固定在顶上，下面是时间条、按钮，再下面能滚动：摇杆、谁来过。
-// 看以前的时候按钮换成：回到现在、存下来、删掉；手机横过来只剩画面。
+// 看以前的时候按钮换成：回到现在、存到相册、分享、删掉；手机横过来只剩画面。
 
 struct DevicePage: View {
     let device: Device
@@ -223,7 +223,7 @@ struct StageNote: View {
 
 // MARK: 画面下面那一排
 
-/// 说话、转镜头、补光灯、截图。看以前的时候换成：回到现在、存下来、删掉
+/// 说话、转镜头、补光灯、截图。看以前的时候换成：回到现在、存到相册、分享、删掉
 private struct ActRow: View {
     @ObservedObject var vw: Viewer
     @ObservedObject var asker: Asker
@@ -235,6 +235,7 @@ private struct ActRow: View {
     @AppStorage("actSecs") private var secs = 5
     @State private var saving = false
     @State private var confirming = false
+    @State private var denied = false
     @State private var shared: SharedFile?
 
     init(vw: Viewer, asker: Asker, padOpen: Binding<Bool>, gimbal: Binding<Bool>) {
@@ -249,6 +250,10 @@ private struct ActRow: View {
         HStack(spacing: 10) { if vw.past { past } else { live } }
             .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             .sheet(item: $shared) { ShareSheet(url: $0.url).presentationDetents([.medium, .large]) }
+            .alert("还不能存到相册", isPresented: $denied) {
+                Button("去打开") { if let u = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(u) } }
+                Button("不用了", role: .cancel) {}
+            } message: { Text("在设置里把「照片」改成「仅添加照片」，再回来点一次。") }
             .confirmationDialog(count > 1 ? "删掉这一次的 \(count) 段？" : "删掉这段？", isPresented: $confirming, titleVisibility: .visible) {
                 Button("删掉", role: .destructive) { Task { await vw.remove() } }
             } message: { Text(d.kind == .camera ? "会挪进云盘的回收站，30 天内能找回来。" : "那台手机上的这一段会被删掉。") }
@@ -290,16 +295,23 @@ private struct ActRow: View {
 
     @ViewBuilder private var past: some View {
         WideButton(symbol: "", text: "回到现在", soft: true) { vw.live() }
-        if vw.mode != .live {
-            Menu {
-                Button { save { u in toast(await ClipSaver.album(u)) } } label: { Label("存到相册", systemImage: "photo.on.rectangle") }
-                Button {
+        if vw.mode != .live && vw.fail.isEmpty {
+            if vw.event?.sound != true {
+                WideButton(symbol: "", text: "存到相册", busy: saving) {
                     save { u in
-                        if let f = await ClipSaver.file(u) { shared = SharedFile(url: f) } else { toast("没下下来，等一会儿再试") }
+                        switch await ClipSaver.album(u) {
+                        case .saved: Haptics.success(); toast("存到相册了")
+                        case .denied: denied = true
+                        case .failed(let why): toast(why)
+                        }
                     }
-                } label: { Label("分享…", systemImage: "square.and.arrow.up") }
-            } label: { RoundIcon(symbol: "square.and.arrow.down", busy: saving) }
-                .accessibilityLabel("存下来")
+                }
+            }
+            RoundButton(symbol: "square.and.arrow.up", label: "分享", busy: saving && vw.event?.sound == true) {
+                save { u in
+                    if let f = await ClipSaver.file(u) { shared = SharedFile(url: f) } else { toast("没下下来，等一会儿再试") }
+                }
+            }
         }
         if vw.mode == .clip, vw.event != nil { RoundButton(symbol: "trash", label: "删掉") { confirming = true } }
     }

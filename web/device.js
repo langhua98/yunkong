@@ -37,13 +37,13 @@ const circ = (ic, title, run, { on, busy, cls = "", expanded } = {}) => h("butto
   "aria-pressed": on === undefined || expanded !== undefined ? undefined : String(!!on), "aria-expanded": expanded === undefined ? undefined : String(expanded), onclick: run }, busy ? spin() : icon(ic));
 const wide = (ic, text, run, cls = "", busy) => h("button", { type: "button", class: "wbtn " + cls, onclick: run }, busy ? spin() : ic && icon(ic), text);
 
-/** 画面下面那一排：说话、转镜头、补光灯、截图。看以前的时候换成：回到现在、存下来、删掉 */
+/** 画面下面那一排：说话、转镜头、补光灯、截图。看以前的时候换成：回到现在、存到相册、删掉 */
 function acts(sc, vw) {
   const { d } = vw, n = d.name, cam = d.kind === "camera", say = cam ? talkButton(sc, d) : null, pend = a => control.isPending(a, n);
   const rest = sc.region(["vw", "cam", "pending", "status", "prefs"], () => {
     const sayable = !vw.past && feat(n, "talk");
     if (say) say.hidden = !sayable;   // 说话的按钮不跟着重画：正按着的时候不能动它
-    if (vw.past) return [wide("", "回到现在", () => vw.live(), "soft"), vw.mode !== "live" && [circ("download", "存下来", () => vw.keep()), vw.mode === "clip" && circ("trash-2", "删掉", () => vw.remove())]];
+    if (vw.past) return [wide("", "回到现在", () => vw.live(), "soft"), vw.mode !== "live" && [!vw.fail && wide("", saveWord(vw.e && vw.e.sound), () => vw.keep()), vw.mode === "clip" && circ("trash-2", "删掉", () => vw.remove())]];
     const [t, ic] = lamp(d), light = hasLamp(d) && circ(ic, t, () => toggleTorch(d), { on: !!devices.st(n).torch, busy: pend("torch") });
     const open = pref.get("padOpen", false);
     const move = cam ? gimbal.can(n) === true && circ("move", "转镜头", () => pref.set("padOpen", !open), { on: open, expanded: open, cls: "a-move" })
