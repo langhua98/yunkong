@@ -92,9 +92,9 @@ struct DeviceSettings: View {
             }
         }
         if cams.canTurn(device) {
-            SetGroup(title: "转镜头", help: "检查时镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。") {
+            SetGroup(title: "转镜头", help: door ? "检查时镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。" : "") {
                 Row { Text("一下转多少"); Spacer(minLength: 8); GimbalStepPicker() }
-                GoRow(title: "检查镜头转动", busy: control.isPending("gimbal", on: n)) { checking = true }
+                if door { GoRow(title: "检查镜头转动", busy: control.isPending("gimbal", on: n)) { checking = true } }   // 只有门铃会自检
             }
         }
     }

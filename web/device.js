@@ -123,7 +123,7 @@ function devicePage(sc, name, at) {
     h("div", { class: "dv-top" }, h("div", { class: "amb" }, snapImage(sc, name, "amb-img"), h("i", { class: "amb-tint" })),
       h("header", { class: "dv-head" }, iconBtn("chevron-left", "返回", back, "gl"), h("div", { class: "dv-name" }, h("h1", {}, title), sc.region(["status", "live:" + name], () => warnTag(d))),
         iconBtn("sliders-horizontal", title + "的设置", () => go(href("d", name, "set")), "gl")),
-      stage(vw, v => v.mode === "live" && h("div", { class: "stage-btns" }, iconBtn(soundIcon(v.p), soundTitle(v.p), () => toggleSound(d), "gl"), iconBtn("expand", "全屏看", () => openLive(d), "gl"))),
+      stage(vw, v => v.mode === "live" && h("div", { class: "stage-btns" }, soundBtn(d, v.p), iconBtn("expand", "全屏看", () => openLive(d), "gl"))),
       h("i", { class: "lip" })),
     h("div", { class: "dv-sheet" }, vw.records && ribbon(vw), acts(sc, vw), padPanel(sc, vw),
       vw.records ? dayList(sc, vw) : cam ? onlyLive() : h("div", { class: "pad-x" }, sc.region(["pending", "prefs"], () => phoneTools(sc, d)))));
@@ -141,7 +141,7 @@ function deskPage(sc, d, at) {
     sc.region(["vw", "status", "live:" + n], () => {
       pic.classList.toggle("rewind", vw.past);
       return [h("h1", {}, vw.e ? `${fmt.hm(vw.e.at)} ${title}${what(vw.e, d)}` : title), !vw.e && warnTag(d), h("span", { class: "grow" }),
-        vw.mode === "live" && [iconBtn(soundIcon(vw.p), soundTitle(vw.p), () => toggleSound(d), "gl"), iconBtn("expand", "全屏看", () => openLive(d), "gl")],
+        vw.mode === "live" && [soundBtn(d, vw.p), iconBtn("expand", "全屏看", () => openLive(d), "gl")],
         !vw.past && iconBtn("sliders-horizontal", title + "的设置", () => go(href("d", n, "set")), "gl")];
     }, "dk-top"),
     sc.region(["cam", "vw"], sub => !vw.past && d.kind === "camera" && gimbal.can(n) === true && [dpad(g, "dark"), stepSeg(sub)], "dk-pad"), bottom);
@@ -236,9 +236,9 @@ function setPage(sc, name, parent = href("d", name)) {
           flag("镜头跟着人转", "track"), flag("跟完转回原位", "guard")], "关掉「有人来就录」以后，有人来不会录；按门铃不受影响。门铃睡着时改的，下次醒来自动生效。「跟完转回原位」要等人走开大约 10 秒。"),
         door() && section("声音", [bar("门铃音量", "ring_volume"), bar("门口收音", "mic_gain", { max: 200, unit: "%", fallback: 100 })], "门口收音：听门口的声音时放大还是调小，100% 是原样，马上生效。"),
         gimbal.can(n) === true && section("转镜头", [h("div", { class: "line" }, h("span", { class: "grow" }, "一下转多少"), stepSeg(sc)),
-          sc.region(["gimbal"], () => rowGo("检查镜头转动", "", async () => {
+          door() && sc.region(["gimbal"], () => rowGo("检查镜头转动", "", async () => {
             if (await confirmBox("检查镜头转动？", "镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。", "开始", false)) { const r = await g.run("selfcheck", 60); if (isOK(r)) toast(firstLine(r.text) || "转好了"); }
-          }, g.busy))], "检查时镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。")];
+          }, g.busy))], door() ? "检查时镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。" : "")];
     }),
     d.kind === "android" && section("有人来", rowGo("有人来就录、提醒", "", () => go(href("d", n, "monitor")))),
     (d.kind === "android" || d.kind === "iphone") && sc.region(["pending", "prefs"], () => phoneTools(sc, d)),
@@ -346,10 +346,10 @@ function livePage(sc, name) {
   box.append(
     h("div", { class: "lf-top" }, iconBtn("x", "退出全屏", () => back(), "gl"), h("h1", {}, devices.title(name)),
       iconBtn("sliders-horizontal", "画面设置", () => liveSettings(d, lens), "gl"),
-      sc.region(["live:" + name], () => iconBtn(soundIcon(p), soundTitle(p), () => toggleSound(d), "gl"))),
+      sc.region(["live:" + name], () => soundBtn(d, p))),
     sc.region(["live:" + name, "stat:" + name, "prefs"], () => pref.get("liveStats", false) && h("div", { class: "lf-stats" }, [
       ["线路", p.route || "—"], ["编码", p.codec || "—"], ["画面", p.canvas.width ? `${p.canvas.width}×${p.canvas.height}` : "—"], ["帧率", `${p.fps} 帧/秒`],
-      ["网速", p.kbps >= 1000 ? `${(p.kbps / 1000).toFixed(1)} Mbps` : `${p.kbps} kbps`], ["缓冲", p.withAudio ? `${p.delay} 毫秒` : "没开声音"],
+      ["网速", p.kbps >= 1000 ? `${(p.kbps / 1000).toFixed(1)} Mbps` : `${p.kbps} kbps`], ["缓冲", p.withAudio ? `${p.delay} 毫秒` : p.silent ? "没有声音" : "没开声音"],
       ["看了", p.hasFrame ? clock(Date.now() - p.startedAt) : "—"],
     ].map(([a, b]) => h("div", {}, h("span", {}, a), h("b", {}, b))))),
     sc.region(["cam"], () => cam && gimbal.can(name) === true && dpad(Gimbal.of(d), "dark"), "lf-pad"),
@@ -371,7 +371,7 @@ function liveSettings(d, lens) {
   const n = d.name, p = hub.player(n), stats = () => toggle("显示网速和线路", pref.get("liveStats", false), v => pref.set("liveStats", v));
   const set = (k, v, sent = { [k]: v }) => { pref.set(k, v); p.adjust(sent); };
   sheet("画面设置", sc => sc.region(["prefs", "live:" + n], () => {
-    const sound = h("div", { class: "card" }, toggle("声音", livePrefs.sound, v => { pref.set("sound", v); hub.setSound(n, v); }), stats());
+    const sound = h("div", { class: "card" }, !p.silent && toggle("声音", livePrefs.sound, v => { pref.set("sound", v); hub.setSound(n, v); }), stats());
     if (d.kind === "camera") return [sound, h("p", { class: "foot" }, "两个手指捏合能放大，点两下还原。")];
     return [
       p.tip && h("p", { class: "note" }, p.tip),

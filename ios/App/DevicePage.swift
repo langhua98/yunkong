@@ -170,8 +170,10 @@ private struct Stage: View {
         }
         if let b = cams.blips[vw.device.name] { Pill(text: b).transition(.opacity) }
         HStack(spacing: 8) {
-            let on = sound && !video.muted
-            GlassButton(on ? "speaker.wave.2.fill" : "speaker.slash.fill", on ? "静音" : "打开声音") { LiveHub.shared.toggleSound(vw.device) }
+            if !video.silent {
+                let on = sound && !video.muted
+                GlassButton(on ? "speaker.wave.2.fill" : "speaker.slash.fill", on ? "静音" : "打开声音") { LiveHub.shared.toggleSound(vw.device) }
+            }
             GlassButton("arrow.up.left.and.arrow.down.right", "全屏看") { full = true }
         }
         .padding(12)

@@ -32,6 +32,12 @@ final class RemoteVideo: ObservableObject {
     private var window = (t: Date(), n: 0)
     // 有声音时：声音和画面按同一条时间线播（见 RemoteAV.swift）；没声音时画面一到就显示，延迟最低
     private var withAudio = false
+    /// 这台只有画面、不送声音的（要了 10 秒一个声音包都没有）：不摆喇叭，画面也不等声音。以后有声音了，一收到就改回来
+    @Published private(set) var silent = false
+    private var wanted = false      // 看的人要不要声音（对方没声音时先不开）
+    private var learn = false       // 这次要不要认它有没有声音（只认监控，手机的麦克风会被占用）
+    private var heard = false
+    private var firstVideoAt: Date?
     private var audio: LiveAudio?
     private var timeline = LiveTimeline(delay: 200)
     private var pending: [(at: Double, img: UIImage)] = []
@@ -94,7 +100,8 @@ final class RemoteVideo: ObservableObject {
         decoder = LiveH264Decoder(); bytes = (Date(), 0)
         audioRequested = wantAudio
         self.target = dev
-        if sound { enableAudio() }
+        wanted = sound; learn = requestAudio == true; heard = false; firstVideoAt = nil
+        if sound && !silent { enableAudio() }
         let relay = RemoteRelay(base: s.cloudURL, token: s.cloudToken)
         let id = idString()
         var base: [String: Any] = ["id": id, "do": "video", "lens": lens,
@@ -246,6 +253,7 @@ final class RemoteVideo: ObservableObject {
                 count(d.count)
                 let kind = d[d.startIndex]
                 if kind == 2 {
+                    if learn, !heard { heard = true; if silent { setSilent(false) } }
                     guard withAudio, let audio, d.count > 10 else { continue }
                     let ts = d.liveTimestamp(at: 2)
                     audioSeen = true
@@ -258,6 +266,8 @@ final class RemoteVideo: ObservableObject {
                 guard kind == 1 || kind == 3 || kind == 4 else { continue }
                 ws.send(.string("ok")) { _ in }
                 lastVideoAt = Date()
+                if firstVideoAt == nil { firstVideoAt = lastVideoAt }
+                if learn, !heard, !silent, let t = firstVideoAt, lastVideoAt.timeIntervalSince(t) > 10 { setSilent(true) }
                 let head = kind == 4 ? 11 : (kind == 3 ? 10 : 2)
                 guard d.count > head else { continue }
                 var at: Double?
@@ -558,8 +568,20 @@ final class RemoteVideo: ObservableObject {
     @discardableResult
     func setSound(_ on: Bool) -> Bool {
         guard running, audioRequested else { return false }
+        wanted = on
+        let on = on && !silent
         if on != withAudio { if on { enableAudio() } else { disableAudio() } }
         return true
+    }
+
+    private static func silentKey(_ name: String) -> String { "cam.silent." + name }
+    /// 上次认出来的（一打开就不摆喇叭，不用再等 10 秒）
+    func recall(_ name: String) { silent = UserDefaults.standard.bool(forKey: Self.silentKey(name)) }
+
+    private func setSilent(_ v: Bool) {
+        silent = v
+        UserDefaults.standard.set(v, forKey: Self.silentKey(target))
+        if v { if withAudio { disableAudio() } } else if wanted, !withAudio { enableAudio() }
     }
 
     /// 开始播声音：声音和画面按同一条时间线播（见 RemoteAV.swift）

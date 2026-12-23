@@ -134,8 +134,10 @@ struct LiveView: View {
                     Spacer(minLength: 0)
                     GlassButton(landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate", landscape ? "转成竖屏" : "转成横屏", action: turn)
                     GlassButton("slider.horizontal.3", "画面设置") { settings = true }
-                    let on = sound && !video.muted
-                    GlassButton(on ? "speaker.wave.2.fill" : "speaker.slash.fill", on ? "静音" : "打开声音") { LiveHub.shared.toggleSound(device) }
+                    if !video.silent {
+                        let on = sound && !video.muted
+                        GlassButton(on ? "speaker.wave.2.fill" : "speaker.slash.fill", on ? "静音" : "打开声音") { LiveHub.shared.toggleSound(device) }
+                    }
                 }
                 if stats {   // 横屏时左下角是方向盘，往右让开
                     HStack { numbers; Spacer(minLength: 0) }.padding(.leading, wide && turns ? 188 : 0)
@@ -194,7 +196,7 @@ struct LiveView: View {
             ("画面", img.map { "\(Int($0.size.width * $0.scale))×\(Int($0.size.height * $0.scale))" } ?? "—"),
             ("帧率", "\(Demo.on ? 14 : video.fps) 帧/秒"),
             ("网速", kb >= 1000 ? String(format: "%.1f Mbps", Double(kb) / 1000) : "\(kb) kbps"),
-            ("缓冲", Demo.on ? "180 毫秒" : video.bufferMs > 0 ? "\(video.bufferMs) 毫秒" : sound ? "—" : "没开声音"),
+            ("缓冲", Demo.on ? "180 毫秒" : video.bufferMs > 0 ? "\(video.bufferMs) 毫秒" : video.silent ? "没有声音" : sound ? "—" : "没开声音"),
         ]
         return TimelineView(.periodic(from: since, by: 1)) { t in
             let s = max(0, Int(t.date.timeIntervalSince(since)))
@@ -338,10 +340,12 @@ struct LiveSettings: View {
                 VStack(spacing: 18) {
                     if device.kind != .camera { phone }
                     Card {
-                        SwitchRow(title: "声音", on: sound) { v in
-                            sound = v
-                            if v { video.muted = false }
-                            LiveHub.shared.setSound(device, v)
+                        if !video.silent {
+                            SwitchRow(title: "声音", on: sound) { v in
+                                sound = v
+                                if v { video.muted = false }
+                                LiveHub.shared.setSound(device, v)
+                            }
                         }
                         SwitchRow(title: "显示网速和线路", on: stats) { stats = $0 }
                         if device.kind != .camera {

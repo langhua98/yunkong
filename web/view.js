@@ -63,6 +63,8 @@ function toggleSound(d) {
 }
 const soundIcon = p => p.withAudio && !p.muted ? "volume-2" : "volume-x";
 const soundTitle = p => !p.withAudio ? "打开声音" : p.muted ? "打开声音" : "静音";
+/** 喇叭。只有画面、不送声音的不摆 */
+const soundBtn = (d, p) => !p.silent && iconBtn(soundIcon(p), soundTitle(p), () => toggleSound(d), "gl");
 
 /** 监控夜视 / 门铃补光灯 / 手机手电。回 ok 才算 */
 async function toggleTorch(d) {
