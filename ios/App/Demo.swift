@@ -4,7 +4,8 @@ import UIKit
 // 演示模式：只在启动参数里有 -demo 时打开（GitHub 上用模拟器截图、自动点一遍用，正常打开 App 永远不会进来）。
 // 放几台假设备、假状态、假录像；不连云盘、不发指令、不存东西。
 // 画面用 ios/scripts/demo/ 里的图（自己做的三维场景，只放进模拟器版），没有图就用代码画一间屋子。
-// -screen home | device | past | pad | live | set | recset | monitor | feed | events | settings | add：一打开就停在哪一页。
+// -screen home | device | past | pad | live | tall（竖着全屏）| liveset | phone | om（大疆云台）| set | zones | recset | monitor
+//         | feed | events | detail | settings | add：一打开就停在哪一页。
 // -night：晚上。时间固定成下午 3:26 / 晚上 9:40，每次截的图都一样。
 enum Demo {
     static let args = ProcessInfo.processInfo.arguments
@@ -19,16 +20,17 @@ enum Demo {
     static var startTab: AppTab {
         switch screen {
         case "feed": .feed
-        case "settings", "events": .settings
+        case "settings", "events", "detail": .settings
         default: .home
         }
     }
 
     static var startPath: [Route] {
         switch screen {
-        case "device", "pad", "live": [.device("前门")]
+        case "device", "pad", "live", "tall": [.device("前门")]
         case "past": [.device("前门", at: "door-1024")]
-        case "phone": [.device("Vania")]
+        case "phone", "om": [.device("Vania")]
+        case "liveset": [.device("A")]
         case "set": [.device("前门"), .deviceSet("前门")]
         case "recset": [.device("监控"), .deviceSet("监控")]
         case "zones": [.device("前门"), .deviceSet("前门"), .zones("前门")]
@@ -37,13 +39,14 @@ enum Demo {
         }
     }
 
-    static var settingsPath: [Route] { screen == "events" ? [.events("")] : [] }
+    static var settingsPath: [Route] { ["events", "detail"].contains(screen) ? [.events("")] : [] }
 
     /// 换一个时区，让「现在」正好是下午 3:26（晚上是 9:40）。要在用到任何时间之前做
     static func setClock() {
         guard on else { return }
         let want = night ? 21 * 3600 + 40 * 60 : 15 * 3600 + 26 * 60
         var off = want - Int(Date().timeIntervalSince1970) % 86_400
+        off += 59 - (off % 60 + 59) % 60   // 凑成整分钟：时区带零头的秒数时，日历和写时间的差一分钟
         if off > 43_200 { off -= 86_400 }
         if off < -43_200 { off += 86_400 }
         NSTimeZone.default = TimeZone(secondsFromGMT: off) ?? .current

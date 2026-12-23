@@ -26,6 +26,8 @@ enum Theme {
     static let bg = Color(dark: 0x060c18, light: 0xf4f7fc)
     static let sheet = Color(dark: 0x0b1322, light: 0xffffff)
     static let card = Color(dark: 0x131d30, light: 0xffffff)
+    /// 白底页面上的卡片
+    static let inset = Color(dark: 0x131d30, light: 0xf4f7fc)
     /// 方向盘那块的底
     static let pad = Color(dark: 0x131d30, light: 0xedf3fd)
     /// 浅蓝：没按下的按钮、说明

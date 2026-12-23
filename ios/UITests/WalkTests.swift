@@ -24,14 +24,30 @@ final class WalkTests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 10), .completed, "没消失：\(what)", file: file, line: line)
     }
 
+    private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    /// 首页那排小图：在屏幕外面的先滑过来再点
+    private func pickStrip(_ id: String) {
+        let e = any("strip-" + id), w = app.frame.width
+        for _ in 0..<6 {
+            let f = e.frame
+            if f.minX >= 0 && f.maxX <= w { break }
+            let left = f.midX > w / 2
+            at(w * (left ? 0.8 : 0.2), f.midY).press(forDuration: 0.05, thenDragTo: at(w * (left ? 0.2 : 0.8), f.midY))
+        }
+        e.tap()
+    }
+
     /// 首页：默认挑最近来的人；点大图放那一次；回到现在
     func testHomeToRecordingAndBack() {
         open()
         see(any("hero"), "大图", 60)
         XCTAssertTrue(any("hero").label.contains("10:24"), "大图应该是 10:24 来的人：\(any("hero").label)")
-        any("strip-now").tap()
+        pickStrip("now")
         XCTAssertTrue(any("hero").label.contains("现在的样子"), any("hero").label)
-        any("strip-前门|door-1024").tap()
+        pickStrip("前门|door-1024")
         any("hero").tap()
         see(any("stage-past"), "录像")
         see(app.buttons["存下来"], "存下来")
@@ -84,7 +100,9 @@ final class WalkTests: XCTestCase {
         any("event-door-1024").tap()
         see(any("stage-past"), "点卡片放录像")
         app.buttons["删掉"].tap()
-        let sure = app.buttons.matching(NSPredicate(format: "label == '删掉'")).allElementsBoundByIndex.last!
+        let sure = app.buttons.matching(NSPredicate(format: "label == '删掉' AND identifier != 'trash'")).firstMatch
+        see(sure, "确认删掉")
+        see(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '回收站'")).firstMatch, "说明删掉以后去哪儿")
         sure.tap()
         see(any("stage-live"), "删掉以后回到现在")
         gone(any("event-door-1024"), "删掉的那张卡片")
@@ -112,7 +130,14 @@ final class WalkTests: XCTestCase {
         app.buttons["全屏看"].tap()
         see(app.buttons["退出全屏"], "全屏")
         XCTAssertTrue(app.wait(for: \.isWide, toEqual: true, timeout: 10), "全屏要横过来")
-        app.buttons["退出全屏"].tap()
+        // 4 秒不碰，按钮自己收起来；点一下画面再出来
+        gone(app.buttons["退出全屏"], "全屏的按钮")
+        for _ in 0..<5 where !any("timeline").exists {
+            let x = app.buttons["退出全屏"]
+            if !x.exists { at(app.frame.width / 2, app.frame.height / 2).tap() }
+            if x.waitForExistence(timeout: 2) { let f = x.frame; at(f.midX, f.midY).tap() }
+            _ = any("timeline").waitForExistence(timeout: 3)
+        }
         see(any("timeline"), "回到设备页")
         XCTAssertTrue(app.wait(for: \.isWide, toEqual: false, timeout: 10), "退出全屏要竖回来")
     }

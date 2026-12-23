@@ -40,7 +40,7 @@ struct DevicePage: View {
                         ScrollView {
                             VStack(spacing: 0) {
                                 if padShown { PadPanel(device: device, jog: jog).padding(.top, 6).transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top))) }
-                                if device.records { DayList(vw: vw) } else { PhoneTools(device: device, asker: asker) }
+                                if device.records { DayList(vw: vw) } else { PhoneTools(device: device, asker: asker, onSheet: true) }
                             }
                             .padding(.horizontal, 20).padding(.bottom, 24)
                         }
@@ -68,6 +68,7 @@ struct DevicePage: View {
                 NavigationLink(value: Route.deviceSet(device.name)) { BarIcon(symbol: "slider.horizontal.3", dark: true) }
                     .accessibilityLabel("设置")
             }
+            .plainBackground(true)
         }
         .toolbar(wide ? .hidden : .visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
@@ -77,7 +78,8 @@ struct DevicePage: View {
         .onAppear {
             vw.appear(at: at)
             turnable()
-            if Demo.screen == "live" { full = true }
+            if ["live", "tall", "liveset"].contains(Demo.screen) { full = true }
+            if Demo.screen == "om" { gimbal = true }
         }
         .onDisappear {
             vw.disappear()
@@ -343,10 +345,13 @@ struct PhoneTools: View {
     @ObservedObject private var control = RemoteControl.shared
     @AppStorage("actSecs") private var secs = 5
 
-    init(device: Device, asker: Asker) { self.device = device; self.asker = asker }
+    /// 设备页的底是白的，白卡片看不出边：换浅一点的蓝
+    private let onSheet: Bool
+
+    init(device: Device, asker: Asker, onSheet: Bool = false) { self.device = device; self.asker = asker; self.onSheet = onSheet }
 
     var body: some View {
-        SetGroup(title: "还能让它做") {
+        SetGroup(title: "还能让它做", fill: onSheet ? Theme.inset : Theme.card) {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 3), spacing: 6) {
                 tool("前面拍一张", "arrow.triangle.2.circlepath.camera", "photo") { asker.ask(device, "photo", lens: "front") }
                 tool("录 \(secs) 秒音", "mic", "audio") { asker.ask(device, "audio", seconds: secs) }

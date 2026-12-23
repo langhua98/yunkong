@@ -63,6 +63,7 @@ struct EventsView: View {
             Button("清空", role: .destructive) { events.clear(target) }
         } message: { Text("里面的照片、录音也会一起删掉，找不回来。") }
         .sheet(item: $selected) { EventDetailView(event: $0) }
+        .onAppear { if Demo.screen == "detail" { selected = events.events.first } }
     }
 
     private var chips: some View {

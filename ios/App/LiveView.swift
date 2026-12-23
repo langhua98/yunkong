@@ -23,7 +23,7 @@ struct LiveView: View {
     @State private var settings = false
     @State private var flash = false
     @State private var holding = false
-    @State private var landscape = true
+    @State private var landscape = Demo.screen != "tall"
     @State private var since = Date()
     @State private var scale: CGFloat = 1
     @State private var base: CGFloat = 1
@@ -137,7 +137,9 @@ struct LiveView: View {
                     let on = sound && !video.muted
                     GlassButton(on ? "speaker.wave.2.fill" : "speaker.slash.fill", on ? "静音" : "打开声音") { LiveHub.shared.toggleSound(device) }
                 }
-                if stats { HStack { numbers; Spacer(minLength: 0) } }
+                if stats {   // 横屏时左下角是方向盘，往右让开
+                    HStack { numbers; Spacer(minLength: 0) }.padding(.leading, wide && turns ? 188 : 0)
+                }
                 Spacer(minLength: 0)
             }
             .padding(.top, 14)
@@ -210,7 +212,8 @@ struct LiveView: View {
 
     private func start() {
         since = Date()
-        Orientation.set(.landscape, rotate: .landscapeRight)
+        Orientation.set(landscape ? .landscape : .portrait, rotate: landscape ? .landscapeRight : .portrait)
+        if Demo.screen == "liveset" { settings = true }
         guard !holding else { return }
         holding = true
         LiveHub.shared.acquire(device, .full)

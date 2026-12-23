@@ -87,7 +87,9 @@ struct BoxEditor: View {
 struct ZonesPage: View {
     let device: Device
     @EnvironmentObject private var devices: DeviceStore
+    @ObservedObject private var cams = CamStore.shared
     @Environment(\.dismiss) private var dismiss
+    @State private var edited = false   // 自己动过框，就不再换成读到的
     @State private var rects: [CGRect] = []
     @State private var image: UIImage?
     @State private var saving = false
@@ -98,11 +100,11 @@ struct ZonesPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                BoxEditor(image: image, most: 3, rects: $rects)
+                BoxEditor(image: image, most: 3, rects: Binding(get: { rects }, set: { rects = $0; edited = true }))
                 Text(rects.isEmpty ? "现在看整个画面。只想看一块地方，就在画面上拖一个框，最多 3 个。" : "只看框里的地方。再拖一下可以加框（最多 3 个），点框角上的 × 删掉。")
                     .font(.footnote).foregroundStyle(Theme.muted)
                 HStack {
-                    SoftButton(text: "看整个画面", bad: true) { rects = [] }.disabled(rects.isEmpty).opacity(rects.isEmpty ? 0.4 : 1)
+                    SoftButton(text: "看整个画面", bad: true) { rects = []; edited = true }.disabled(rects.isEmpty).opacity(rects.isEmpty ? 0.4 : 1)
                     Spacer()
                     SoftButton(text: saving ? "保存中…" : "保存", solid: true) { save() }.disabled(saving)
                 }
@@ -111,14 +113,18 @@ struct ZonesPage: View {
         }
         .scrollDisabled(true)   // 拖框的时候页面不能跟着动
         .plainPage("看哪些地方")
+        .task { await cams.load(device) }
+        .onChange(of: zones) { if !edited, let z = zones { rects = z.map(\.rect) } }   // 打开以后才读到现在的框
         .onAppear {
             guard !ready else { return }
             ready = true
-            rects = (CamStore.shared.of(device.name).zones ?? []).map(\.rect)
+            rects = (zones ?? []).map(\.rect)
             let v = LiveHub.shared.video(device.name)
             image = Demo.on ? Demo.liveFrame(device) : v.frame ?? v.lastFrame ?? devices.snapshots[device.name]
         }
     }
+
+    private var zones: [Zone]? { cams.of(device.name).zones }
 
     private func save() {
         saving = true

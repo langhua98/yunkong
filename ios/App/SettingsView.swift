@@ -45,7 +45,7 @@ struct SettingsView: View {
             Row {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("地址").font(.footnote).foregroundStyle(Theme.muted)
-                    TextField("空着就用家里的电脑", text: $store.cloudURL).keyboardType(.URL).plainInput().accessibilityLabel("云盘地址")
+                    TextField("空着就用家里的电脑", text: Demo.on ? .constant("https://cloud.example.com") : $store.cloudURL).keyboardType(.URL).plainInput().accessibilityLabel("云盘地址")
                 }
                 .padding(.vertical, 4)
             }
@@ -57,13 +57,12 @@ struct SettingsView: View {
                 .padding(.vertical, 4)
             }
             Button { Haptics.tap(); Task { await check() } } label: {
-                Row {
+                Row(color: Theme.accent) {
                     Image(systemName: "antenna.radiowaves.left.and.right")
                     Text(checking ? "正在试…" : "试一下")
                     Spacer()
                     if checking { ProgressView() }
                 }
-                .foregroundStyle(Theme.accent)
             }
             .buttonStyle(RowStyle())
             .disabled(checking || (!store.ready && !Demo.on))
@@ -151,7 +150,7 @@ private struct GoRowAccent: View {
     let action: () -> Void
     var body: some View {
         Button { Haptics.tap(); action() } label: {
-            Row { Image(systemName: symbol).frame(width: 34); Text(title); Spacer(minLength: 0) }.foregroundStyle(Theme.accent)
+            Row(color: Theme.accent) { Image(systemName: symbol).frame(width: 34); Text(title); Spacer(minLength: 0) }
         }
         .buttonStyle(RowStyle())
     }

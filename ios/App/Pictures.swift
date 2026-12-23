@@ -163,8 +163,12 @@ struct EventCard: View {
     var who = false
     var on = false
     let action: () -> Void
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
+        // 字特别大的时候，时间和说法分两行，一行放不下
+        let line = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 6))
         Button(action: action) {
             VStack(alignment: .leading, spacing: 7) {
                 EventPicture(event: event)
@@ -174,7 +178,7 @@ struct EventCard: View {
                     .overlay {
                         if on { RoundedRectangle(cornerRadius: 19, style: .continuous).stroke(Theme.accent, lineWidth: 3).padding(-4.5) }
                     }
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                line {
                     Text(Format.time.string(from: event.at)).fontWeight(.semibold).monospacedDigit().foregroundStyle(Theme.text)
                     Text((who ? device.title : "") + event.what(device)).foregroundStyle(Theme.muted)
                 }
@@ -199,6 +203,7 @@ struct EventCard: View {
             if !t.isEmpty { Text(t) }
         }
         .font(.footnote.weight(.semibold)).foregroundStyle(.white)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .padding(.leading, 8).padding(.trailing, 9).frame(height: 24)
         .background(Color(uiColor: UIColor(hex: 0x06122c)).opacity(0.66), in: Capsule())
     }

@@ -184,6 +184,7 @@ struct Seg<T: Hashable>: View {
 struct SetGroup<Content: View>: View {
     let title: String
     var help = ""
+    var fill = Theme.card
     @ViewBuilder let content: Content
     @State private var open = false
 
@@ -210,28 +211,30 @@ struct SetGroup<Content: View>: View {
                     .background(Theme.tint, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .padding(.bottom, 12)
             }
-            Card { content }
+            Card(fill: fill) { content }
         }
     }
 }
 
 /// 每一行上面画一条细线，第一行的线推到卡片外面裁掉
 struct Card<Content: View>: View {
+    var fill = Theme.card
     @ViewBuilder let content: Content
     var body: some View {
         VStack(spacing: 0) { content }
             .padding(.top, -1)
             .frame(maxWidth: .infinity)
-            .background(Theme.card)
+            .background(fill)
             .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
     }
 }
 
 struct Row<Content: View>: View {
+    var color = Theme.text
     @ViewBuilder let content: Content
     var body: some View {
         HStack(spacing: 12) { content }
-            .font(.body).foregroundStyle(Theme.text)
+            .font(.body).foregroundStyle(color)
             .padding(.horizontal, 18).padding(.vertical, 8)
             .frame(maxWidth: .infinity, minHeight: 57, alignment: .leading)
             .overlay(alignment: .top) { Rectangle().fill(Theme.line).frame(height: 1).padding(.horizontal, 18) }
@@ -475,6 +478,7 @@ struct WarnTag: View {
         }
         .font(.footnote.weight(.bold)).foregroundStyle(Theme.onWarn)
         .lineLimit(1).fixedSize()
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
         .padding(.leading, 7).padding(.trailing, 9)
         .frame(minHeight: 26)
         .background(Theme.warn, in: Capsule())

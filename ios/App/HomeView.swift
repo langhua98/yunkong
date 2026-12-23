@@ -16,15 +16,17 @@ struct HomeView: View {
             if let star = devices.star { HomeStar(star: star).id(star.name) } else { plain }
         }
         .toolbar {
-            ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { refresh() } label: {
-                    BarIcon(symbol: "arrow.clockwise", dark: devices.star != nil)
-                        .rotationEffect(.degrees(turning ? 360 : 0))
-                }
-                .accessibilityLabel("刷新")
-                Button { Haptics.tap(); adding = true } label: { BarIcon(symbol: "plus", dark: devices.star != nil) }
+            let dark = devices.star != nil
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { refresh() } label: { BarIcon(symbol: "arrow.clockwise", dark: dark, angle: turning ? 360 : 0) }
+                    .accessibilityLabel("刷新")
+            }
+            .plainBackground(dark)
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { Haptics.tap(); adding = true } label: { BarIcon(symbol: "plus", dark: dark) }
                     .accessibilityLabel("添加设备")
             }
+            .plainBackground(dark)
         }
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $adding) { DeviceEditor(editing: nil) }
@@ -63,19 +65,24 @@ struct HomeView: View {
     }
 }
 
-/// 顶上一条里的图标：iOS 26 系统自己加玻璃底，老系统在深色画面上自己加一个
+/// 顶上一条里的图标。画面上的（dark）：深色玻璃圆底、白图标，画面多亮都看得清；普通页面用系统的样子
 struct BarIcon: View {
     let symbol: String
     var dark = false
+    var angle = 0.0
+
+    private var size: CGFloat {
+        if #available(iOS 26.0, *) { return 44 }
+        return 36
+    }
+
     var body: some View {
-        if #available(iOS 26.0, *) {
-            Image(systemName: symbol)
-        } else if dark {
-            Image(systemName: symbol).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                .frame(width: 36, height: 36).glass(Circle())
-        } else {
-            Image(systemName: symbol)
-        }
+        let icon = Image(systemName: symbol).rotationEffect(.degrees(angle))
+        if dark {
+            icon.font(.system(size: size * 0.39, weight: .semibold)).foregroundStyle(.white)
+                .frame(width: size, height: size).contentShape(Circle())
+                .glass(Circle(), interactive: true)
+        } else { icon }
     }
 }
 
@@ -140,7 +147,7 @@ private struct HomeStar: View {
                 .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 .accessibilityAddTraits(.isHeader)
             }
-            .plainBackground()
+            .plainBackground(true)
         }
         .toolbarBackground(.hidden, for: .navigationBar)
         .toolbarColorScheme(.dark, for: .navigationBar)
@@ -168,9 +175,9 @@ private struct HomeStar: View {
 }
 
 extension ToolbarContent {
-    /// iOS 26 会给每个按钮加玻璃底，标题不要
-    @ToolbarContentBuilder func plainBackground() -> some ToolbarContent {
-        if #available(iOS 26.0, *) { self.sharedBackgroundVisibility(.hidden) } else { self }
+    /// iOS 26 会给每个按钮加玻璃底；标题、自己带底的按钮不要
+    @ToolbarContentBuilder func plainBackground(_ plain: Bool) -> some ToolbarContent {
+        if #available(iOS 26.0, *) { self.sharedBackgroundVisibility(plain ? .hidden : .automatic) } else { self }
     }
 }
 
@@ -190,8 +197,9 @@ private struct Hero: View {
                 } else {
                     LivePicture(star)
                 }
-                shade
             }
+            .overlay(alignment: .top) { shade(top: true) }
+            .overlay(alignment: .bottom) { shade(top: false) }
             .overlay(alignment: .bottom) { words(d).padding(.leading, 22).padding(.trailing, 20).padding(.bottom, 50) }
             .background(Theme.deep)
             .clipped()
@@ -206,15 +214,13 @@ private struct Hero: View {
         }
     }
 
-    private var shade: some View {
+    /// 上下各压暗一段，字才看得清。放在 overlay 里：小屏幕上比画面高也不会把画面撑大
+    private func shade(top: Bool) -> some View {
         let c = Color(uiColor: UIColor(hex: 0x06122c))
-        return VStack(spacing: 0) {
-            LinearGradient(colors: [c.opacity(0.6), .clear], startPoint: .top, endPoint: .bottom).frame(height: 150)
-            Spacer(minLength: 0)
-            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: c.opacity(0.62), location: 0.56), .init(color: c.opacity(0.86), location: 1)],
-                           startPoint: .top, endPoint: .bottom).frame(height: 270)
-        }
-        .allowsHitTesting(false)
+        let stops: [Gradient.Stop] = top ? [.init(color: c.opacity(0.6), location: 0), .init(color: .clear, location: 1)]
+            : [.init(color: .clear, location: 0), .init(color: c.opacity(0.62), location: 0.56), .init(color: c.opacity(0.86), location: 1)]
+        return LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
+            .frame(height: top ? 150 : 270).allowsHitTesting(false)
     }
 
     private func words(_ d: Device) -> some View {
