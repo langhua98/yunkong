@@ -117,6 +117,27 @@ final class LogicTests: XCTestCase {
         XCTAssertTrue(Device(name: "A", kind: .android).records); XCTAssertFalse(Device(name: "V", kind: .iphone).records)
     }
 
+    /// 云台监控的回中、自检；回执里带的状态
+    @MainActor func testCenter() {
+        let d = UserDefaults.standard, cams = CamStore.shared
+        let cam = Device(name: "测试能转", kind: .camera), bell = Device(name: "测试门铃", kind: .camera), still = Device(name: "测试不能转", kind: .camera)
+        defer { for n in ["测试能转", "测试门铃", "测试不能转"] { d.removeObject(forKey: "cam.features." + n); d.removeObject(forKey: "gimbal.supported." + n) } }
+        d.set(["info", "torch", "flip"], forKey: "cam.features.测试能转"); d.set(true, forKey: "gimbal.supported.测试能转")
+        d.set(["torch", "quality", "settings"], forKey: "cam.features.测试门铃"); d.set(true, forKey: "gimbal.supported.测试门铃")
+        d.set(["info"], forKey: "cam.features.测试不能转")
+        XCTAssertTrue(cam.hasLamp); XCTAssertFalse(cams.of(cam.name).has("quality"))   // 没报 quality 就没有 1080P
+        XCTAssertTrue(cams.offers(cam, "center")); XCTAssertTrue(cams.offers(cam, "selfcheck"))
+        XCTAssertFalse(cams.offers(bell, "center")); XCTAssertTrue(cams.offers(bell, "selfcheck"))
+        XCTAssertFalse(cams.offers(still, "center")); XCTAssertFalse(cams.offers(still, "selfcheck"))
+        cams.heard(cam.name, "center", ["ok": false, "text": "正在转，等一下"])
+        XCTAssertTrue(cams.offers(cam, "center"))
+        cams.heard(cam.name, "center", ["ok": false, "text": "不支持"])
+        XCTAssertFalse(cams.offers(cam, "center")); XCTAssertTrue(cams.offers(cam, "selfcheck"))
+        XCTAssertEqual(CamStore.told(["ok": true, "flip": true], "flip"), true)
+        XCTAssertEqual(CamStore.told(["ok": true, "state": ["night": false]], "night"), false)
+        XCTAssertNil(CamStore.told(["ok": true, "text": "好了"], "flip"))
+    }
+
     func testGimbalStep() {
         let door = GimbalJog.args(Device(name: "前门", kind: .camera), x: -1, y: 0, step: .small)
         XCTAssertEqual(door["action"] as? String, "turn"); XCTAssertEqual(door["yaw"] as? Double, -5)

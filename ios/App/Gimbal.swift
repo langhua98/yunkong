@@ -29,25 +29,32 @@ struct GimbalStepPicker: View {
 @MainActor
 final class GimbalJog: ObservableObject {
     @Published private(set) var moving = false
-    private var next: (args: [String: Any], at: Date)?
+    private var next: (args: [String: Any], wait: TimeInterval, at: Date)?
     private static let keep: TimeInterval = 3
 
-    func tap(_ args: [String: Any], on device: String) {
+    func tap(_ args: [String: Any], on device: String, wait: TimeInterval = 10) {
         Haptics.tap()
-        if moving { next = (args, Date()); return }
+        if moving { next = (args, wait, Date()); return }
         moving = true
         Task {
-            var now: [String: Any]? = args
+            let rc = RemoteControl.shared
+            var now: (args: [String: Any], wait: TimeInterval)? = (args, wait)
             while let a = now {
                 next = nil
-                let answered = await RemoteControl.shared.send("gimbal", to: device, wait: 10, extra: a)
+                let answered = await rc.send("gimbal", to: device, wait: a.wait, extra: a.args)
                 now = nil
-                if answered, let n = next, Date().timeIntervalSince(n.at) < Self.keep { now = n.args }
+                if answered {
+                    CamStore.shared.heard(device, a.args["action"] as? String ?? "", rc.reply("gimbal", from: device))
+                    if let n = next, Date().timeIntervalSince(n.at) < Self.keep { now = (n.args, n.wait) }
+                }
             }
             next = nil
             moving = false
         }
     }
+
+    /// 转到正中间：路远，多等一会儿
+    func center(on device: String) { tap(["action": "center"], on: device, wait: 30) }
 
     /// 按了停、回中：没发出去的那一下不要了
     func dropNext() { next = nil }
@@ -63,7 +70,7 @@ final class GimbalJog: ObservableObject {
     }
 }
 
-/// 圆盘：上下左右四个键
+/// 圆盘：上下左右四个键；能回中的，中间是「回中」
 struct Dial: View {
     let device: Device
     @ObservedObject var jog: GimbalJog
@@ -71,6 +78,7 @@ struct Dial: View {
     /// 盖在画面上的（深色玻璃）
     var dark = false
     @ObservedObject private var control = RemoteControl.shared
+    @ObservedObject private var cams = CamStore.shared
     @AppStorage(GimbalStep.key) private var step = GimbalStep.small
 
     init(device: Device, jog: GimbalJog, size: CGFloat = 196, dark: Bool = false) {
@@ -86,7 +94,8 @@ struct Dial: View {
                 Circle().fill(Theme.disc).shadow(color: Color(dark: 0x000000, light: 0x0a3282).opacity(0.18), radius: 11, y: 8)
             }
             Circle().fill(dark ? Color.white.opacity(0.16) : Theme.hub).padding(size * 0.35)
-            if jog.moving { ProgressView().tint(dark ? .white : Theme.accent) }
+            if cams.offers(device, "center") { middle }
+            if jog.moving { ProgressView().tint(dark ? .white : Theme.accent).allowsHitTesting(false) }
             key("chevron.up", "往上", 0, 1)
             key("chevron.down", "往下", 0, -1)
             key("chevron.left", "往左", -1, 0)
@@ -95,6 +104,19 @@ struct Dial: View {
         .frame(width: size, height: size)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("转镜头")
+    }
+
+    private var middle: some View {
+        Button { jog.center(on: device.name) } label: {
+            Text("回中").font(.system(size: max(13, size * 0.078), weight: .bold))
+                .foregroundStyle(jog.moving ? Color.clear : dark ? Color.white : Theme.accent)   // 正在转：让给转圈的
+                .frame(width: size * 0.3, height: size * 0.3)
+                .contentShape(Circle())
+        }
+        .buttonStyle(DialKeyStyle())
+        .disabled(blocked)
+        .opacity(blocked ? 0.35 : 1)
+        .accessibilityLabel("回中")
     }
 
     private func key(_ symbol: String, _ label: String, _ x: Double, _ y: Double) -> some View {

@@ -72,7 +72,7 @@ async function toggleTorch(d) {
   if (control.isPending("torch", d.name)) return;
   const r = await control.send("torch", d.name, { on }, cams.bell(d.name) ? 30 : 90);
   if (!isOK(r)) return;
-  devices.set(d.name, { torch: on });
+  devices.set(d.name, { torch: told(r, "night") ?? on });
   showBlip(d.name, r);
 }
 const lamp = d => d.kind !== "camera" ? ["手电", "flashlight"] : isDoor(d) ? ["补光灯", "lightbulb"] : ["夜视", "moon-star"];
@@ -372,12 +372,14 @@ function dayStrip(sel, dots, pick) {
 
 // ───────────────────────── 方向盘、按住说话 ─────────────────────────
 
+/** 上下左右四个键；能回中的，中间是「回中」 */
 function dpad(g, cls = "") {
   const b = (x, y, cls, ic, t) => h("button", { type: "button", class: cls, "aria-label": t, title: t, onclick: () => g.tap(x, y) }, icon(ic));
   const keys = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
   return h("div", { class: "dpad " + cls, role: "group", "aria-label": "转镜头", onkeydown: e => {
     if (keys[e.key]) { e.preventDefault(); if (!e.repeat) g.tap(...keys[e.key]); }
-  } }, b(0, 1, "up", "chevron-up", "往上"), b(-1, 0, "left", "chevron-left", "往左"), b(1, 0, "right", "chevron-right", "往右"), b(0, -1, "down", "chevron-down", "往下"), h("i", {}));
+  } }, b(0, 1, "up", "chevron-up", "往上"), b(-1, 0, "left", "chevron-left", "往左"), b(1, 0, "right", "chevron-right", "往右"), b(0, -1, "down", "chevron-down", "往下"),
+  g.dev.kind === "camera" && gimbal.offers(g.dev.name, "center") ? h("button", { type: "button", class: "mid", title: "转到正中间", onclick: () => g.center() }, "回中") : h("i", {}));
 }
 const STEPS = Object.entries(GIMBAL_STEPS).map(([k, v]) => [k, v[0]]);
 const stepSeg = (sc, cls) => sc.region(["prefs"], () => seg(STEPS, pref.get("gimbalStep", "small"), v => pref.set("gimbalStep", v), { name: "一下转多少", cls }));

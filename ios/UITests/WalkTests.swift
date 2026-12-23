@@ -112,20 +112,29 @@ final class WalkTests: XCTestCase {
         gone(any("event-door-1024"), "删掉的那张卡片")
     }
 
-    /// 只有实时画面、能转的摄像头：没有录像、夜视、声音、自检，不摆没用的按钮
+    /// 云台监控：能看、能转、有夜视和翻转；没有录像、声音、说话、1080P，不摆没用的按钮
     func testOnlyLive() {
         open("-screen", "only")
         see(app.staticTexts["这台只有实时画面，没有录像"], "说一声没有录像", 60)
         see(app.buttons["截图"].firstMatch, "截图")
-        for t in ["夜视", "按住说话", "静音", "打开声音"] { XCTAssertFalse(app.buttons[t].exists, "不该有：\(t)") }
+        see(app.buttons["夜视"].firstMatch, "夜视")
+        for t in ["按住说话", "静音", "打开声音"] { XCTAssertFalse(app.buttons[t].exists, "不该有：\(t)") }
         XCTAssertFalse(any("timeline").exists, "不该有时间条")
         app.buttons["转镜头"].tap()
         see(app.buttons["往左"], "方向盘")
         app.buttons["往左"].tap()
+        see(app.buttons["回中"], "回中")
+        app.buttons["回中"].tap()
         app.navigationBars.buttons["设置"].firstMatch.tap()
         see(app.navigationBars["云台监控的设置"], "它的设置")
         see(app.staticTexts["一下转多少"].firstMatch, "转镜头的设置")
-        XCTAssertFalse(any("检查镜头转动").exists, "不会自检的不该有")
+        see(app.switches.containing(NSPredicate(format: "label CONTAINS '画面翻转'")).firstMatch, "画面翻转")
+        XCTAssertFalse(app.buttons["录像"].exists, "不该有录像设置")
+        for t in ["1080P", "亮度"] {
+            XCTAssertFalse(app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@", t)).firstMatch.exists, "不该有：\(t)")
+        }
+        app.buttons.containing(NSPredicate(format: "label CONTAINS '检查镜头转动'")).firstMatch.tap()
+        see(app.buttons["开始"], "自检前先问一声")
     }
 
     /// 这台的设置：开关、滑块、看哪些地方

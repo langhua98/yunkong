@@ -212,17 +212,18 @@ function setPage(sc, name, parent = href("d", name)) {
   const set = (k, v) => cams.set(n, { [k]: v }, k, { [k]: v }), has = a => cams.has(n, a), known = a => !!c.state.features && has(a);
   const flag = (t, k, o = {}) => { const v = c.state[k], f = x => (o.set || (x => set(k, x)))(x); return typeof v === "boolean" ? toggle(t, v, f, { busy: c.busy.has(o.busy || k) }) : onOff(t, v, f, { busy: c.busy.has(o.busy || k) }); };
   const bar = (t, k, o = {}) => slider(t, c.state[k], v => set(k, v), { busy: c.busy.has(k), ...o });
-  const door = () => feat(n, "settings");
+  const door = () => feat(n, "settings"), half = () => !door() && !has("mirror");   // 没有「左右翻转」的，翻一下是整个转 180°
   const flip = async () => {   // 翻转是切一下（一直发 true）；门铃读得到现在翻没翻，监控读不到
     const r = await cams.set(n, { flip: true }, "flip", typeof c.state.flip === "boolean" ? { flip: !c.state.flip } : {});
     if (r && r.ok === true) showBlip(n, r);
   };
   const hd = async v => { const r = await cams.set(n, { hd: v }, "hd", { hd: v }); if (r && r.ok === true) showBlip(n, r); };
 
+  const around = () => "镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键" + (gimbal.offers(n, "center") ? "或者「回中」" : "") + "转回来。";
   const look = () => [
     has("brightness") && !door() && [bar("亮度", cams.brightKey(n)), bar("对比度", "contrast")],
     known("quality") && flag("更清楚（1080P）", "hd", { set: hd }),
-    has("flip") && (typeof c.state.flip === "boolean" ? toggle("上下翻转", c.state.flip, flip, { busy: c.busy.has("flip") }) : rowDo("上下翻转", "翻一下", flip, c.busy.has("flip"))),
+    has("flip") && (typeof c.state.flip === "boolean" ? toggle(half() ? "画面翻转" : "上下翻转", c.state.flip, flip, { busy: c.busy.has("flip"), sub: half() && "倒着装的时候用，画面转 180°" }) : rowDo("上下翻转", "翻一下", flip, c.busy.has("flip"))),
     has("mirror") && !door() && rowDo("左右翻转", "翻一下", () => cams.set(n, { mirror: true }, "mirror"), c.busy.has("mirror")),
     door() && flag("晚上也看彩色", "color_night"),
     has("led") && !door() && flag("机身上的小灯", "led")];
@@ -230,15 +231,15 @@ function setPage(sc, name, parent = href("d", name)) {
     hasVideo(d) && h("div", { class: "set-pic" }, pic),
     cam && sc.region(["cam"], () => {
       const rows = clean(look());
-      return [rows.length > 0 && section("画面", rows, door() ? "" : "松手就生效。亮度、对比度平常都是 50。翻转点一下变一次。"),
+      return [rows.length > 0 && section("画面", rows, door() || !has("brightness") ? "" : "松手就生效。亮度、对比度平常都是 50。翻转点一下变一次。"),
         door() && section("有人来", [flag("有人来就录", "human_detect"), flag("有动静就录", "motion"), bar("多灵敏", "motion_sens"),
           rowGo("看哪些地方", c.state.zones ? (c.state.zones.length ? `${c.state.zones.length} 个框` : "整个画面") : "", () => go(href("d", n, "zones")), c.busy.has("zones")),
           flag("镜头跟着人转", "track"), flag("跟完转回原位", "guard")], "关掉「有人来就录」以后，有人来不会录；按门铃不受影响。门铃睡着时改的，下次醒来自动生效。「跟完转回原位」要等人走开大约 10 秒。"),
         door() && section("声音", [bar("门铃音量", "ring_volume"), bar("门口收音", "mic_gain", { max: 200, unit: "%", fallback: 100 })], "门口收音：听门口的声音时放大还是调小，100% 是原样，马上生效。"),
         gimbal.can(n) === true && section("转镜头", [h("div", { class: "line" }, h("span", { class: "grow" }, "一下转多少"), stepSeg(sc)),
-          door() && sc.region(["gimbal"], () => rowGo("检查镜头转动", "", async () => {
-            if (await confirmBox("检查镜头转动？", "镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。", "开始", false)) { const r = await g.run("selfcheck", 60); if (isOK(r)) toast(firstLine(r.text) || "转好了"); }
-          }, g.busy))], door() ? "检查时镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。" : "")];
+          gimbal.offers(n, "selfcheck") && sc.region(["gimbal"], () => rowGo("检查镜头转动", "", async () => {
+            if (await confirmBox("检查镜头转动？", around(), "开始", false)) { const r = await g.run("selfcheck", 60); if (isOK(r)) toast(firstLine(r.text) || "转好了"); }
+          }, g.busy))], gimbal.offers(n, "selfcheck") ? "检查的时候，" + around() : "")];
     }),
     d.kind === "android" && section("有人来", rowGo("有人来就录、提醒", "", () => go(href("d", n, "monitor")))),
     (d.kind === "android" || d.kind === "iphone") && sc.region(["pending", "prefs"], () => phoneTools(sc, d)),
@@ -248,7 +249,7 @@ function setPage(sc, name, parent = href("d", name)) {
         s.battery !== undefined && line("电量", s.battery + "%" + (s.charging ? "，充着电" : "")),
         rowGo("上次回应", pend("info") ? "" : devices.presence(n).id === "noAnswer" ? "刚才没回应" : s.seen ? fmt.ago(s.seen) : "还没问过", () => ask(sc, d, "info", {}, 25), pend("info")),
         rowGo("改名字和口令", "", () => deviceEditor(d)),
-        cam && hasRecords(d) && (!cams.bell(n) || has("record")) && rowGo("录像", "", () => recSettings(d)),
+        cam && hasRecords(d) && has("record") && rowGo("录像", "", () => recSettings(d)),
         cam && has("synctime") && !door() && rowDo("对时间", "对一下", async () => { const r = await cams.set(n, { sync_time: true }, "sync"); if (isOK(r)) toast("时间对好了"); }, c.busy.has("sync")),
         d.kind === "android" && rowGo("有没有新版本", "", () => ask(sc, d, "update", { check: true }, 60), pend("update")),
         d.kind === "android" && rowGo("装新版本", "", () => ask(sc, d, "update", {}, 300)),

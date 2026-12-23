@@ -68,7 +68,7 @@ enum Demo {
         let d = UserDefaults.standard
         for k in ["cam.features.前门", "cam.bell.前门", "gimbal.supported.前门", "cam.features.监控", "cam.bell.监控",
                   "gimbal.supported.监控", "liveStats", "gimbal.step", "actSecs"] { d.removeObject(forKey: k) }
-        d.set([String](), forKey: "cam.features.云台监控")
+        d.set(["info", "torch", "flip"], forKey: "cam.features.云台监控")
         d.set(true, forKey: "cam.norecord.云台监控")
         d.set(true, forKey: "cam.silent.云台监控")
         d.set(true, forKey: "gimbal.supported.云台监控")
@@ -89,7 +89,7 @@ enum Demo {
                                               "ring_volume": 80, "mic_gain": 120, "color_night": false, "track": true, "guard": true,
                                               "zones": [["x1": 20, "y1": 30, "x2": 82, "y2": 96]]] as [String: Any]]
             }
-            if dev == "云台监控" { return ["ok": true, "state": ["features": [String]()] as [String: Any]] }
+            if dev == "云台监控" { return ["ok": true, "state": ["features": ["info", "torch", "flip"], "night": false, "flip": false] as [String: Any]] }
             return ["ok": true, "state": ["brightness": 50, "contrast": 55, "led": false, "night": false] as [String: Any]]
         case "gimbal": return ["ok": ["前门", "云台监控", "Vania"].contains(dev), "text": "转好了"]
         case "info": return ["ok": true, "text": "电量：64%（在充电）"]

@@ -611,15 +611,18 @@ class Gimbal {
     if (this.dev.kind === "camera") return x ? { action: "turn", yaw: x * yaw } : { action: "turn", pitch: y * pitch };
     return { action: "move", yaw: x * 20, pitch: y * 20, ms: (x ? yaw : pitch) / 20 * 1000 };
   }
-  async tap(x, y) {
+  tap(x, y) { return this.push(this.command(x, y), 10); }
+  /** 转到正中间：路远，多等一会儿 */
+  center() { return this.push({ action: "center" }, 30); }
+  async push(cmd, wait) {
     if (this.doing) return;
-    if (this.moving) { this.next = { x, y, at: Date.now() }; return; }
+    if (this.moving) { this.next = { cmd, wait, at: Date.now() }; return; }
     this.moving = true; this.changed();
     try {
-      let now = { x, y };
+      let now = { cmd, wait };
       while (now) {
         this.next = null;
-        const r = await this.send(this.command(now.x, now.y), 10);
+        const r = await this.send(now.cmd, now.wait);
         const n = this.next;
         now = r && n && Date.now() - n.at < 3000 ? n : null;
       }
@@ -634,6 +637,7 @@ class Gimbal {
     const r = await control.send("gimbal", this.dev.name, cmd, wait);
     if (!r) this.note = "对方没回话，等一下再点";
     else if (!gimbal.superseded("gimbal", r)) this.note = r.text || "";
+    if (lacks(r)) gimbal.refuse(this.dev.name, cmd.action);
     return r;
   }
 }
@@ -643,6 +647,14 @@ const gimbal = {
   superseded: (action, r) => action === "gimbal" && r.ok === false && String(r.text || "").includes("有新的指令"),
   /** 监控能不能转：没问过才问桥接一次，结果记住 */
   can: name => readJSON("yk.gimbalCan." + name, null),
+  /** 有没有回中（center）、自检（selfcheck）：能转的摄像头都有，只是门铃没有回中。
+      按了对方说没有的收起来，下次打开网页再摆 */
+  refused: new Set(),
+  offers(name, action) {
+    const f = cams.of(name).state.features;
+    return this.can(name) === true && !this.refused.has(name + "/" + action) && (action !== "center" || !!f && !f.includes("settings"));
+  },
+  refuse(name, action) { if (action === "center" || action === "selfcheck") { this.refused.add(name + "/" + action); bus.emit("cam"); } },
   /** 能转的以后不再问；不能转的每次打开网页再问一次，家里电脑后来接上了，按钮自己会出来 */
   asked: new Set(),
   async probe(name) {
@@ -658,6 +670,8 @@ const gimbal = {
 
 /** 对方说没有这个功能（「不支持」，或者列出它「能用的」那些）。只是没成功、没回话的不算 */
 const lacks = r => !!r && r.ok === false && /不支持|能用的/.test(r.text || "");
+/** 回执里带的最新状态（夜视 night、翻转 flip）：按它说的显示，别的手机改过也不会反着来。没带是 undefined */
+const told = (r, k) => [r[k], (r.state || {})[k]].find(v => typeof v === "boolean");
 
 const cams = {
   all: {},
@@ -691,7 +705,7 @@ const cams = {
     c.busy.add(key); bus.emit("cam");
     try {
       const r = await control.send("cam_set", name, args, 30);
-      if (r && r.ok === true) Object.assign(c.state, apply);
+      if (r && r.ok === true) { Object.assign(c.state, apply); const f = told(r, "flip"); if (f !== undefined) c.state.flip = f; }
       if (r && r.text) c.reply = r.text;
       return r;
     } finally { c.busy.delete(key); bus.emit("cam"); }
