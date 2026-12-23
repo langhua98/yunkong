@@ -29,6 +29,7 @@ final class LiveHub: ObservableObject {
     func video(_ name: String) -> RemoteVideo {
         if let v = players[name] { return v }
         let v = RemoteVideo()
+        v.recall(name)
         players[name] = v
         return v
     }

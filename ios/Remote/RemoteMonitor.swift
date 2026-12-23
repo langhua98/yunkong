@@ -270,11 +270,17 @@ final class RemoteMonitor: ObservableObject {
         let r = await call("events", extra)
         askedAt = Date()
         guard let r, let list = r["events"] as? [[String: Any]] else {
+            if let r, RemoteControl.lacks(r) {   // 这台只有画面，不记录像：不算没问到
+                Self.setNone(target, true)
+                failed = false; events = []; moreEvents = false; note = ""
+                return true
+            }
             failed = true
             if let r { note = (r["text"] as? String) ?? "对方没给列表" }
             return false
         }
         failed = false
+        Self.setNone(target, false)
         let got = Self.merge(old: events, page: Self.parse(list), older: more,
                              hasMore: (r["more"] as? Bool) ?? (list.count >= 30))
         events = got.events
@@ -283,6 +289,12 @@ final class RemoteMonitor: ObservableObject {
         note = ""
         if !more { keep(list) }
         return true
+    }
+
+    /// 这台说过它不记录像（只有实时画面的摄像头）。以后它能记了，打开设备页一问就改回来
+    nonisolated static func hasNone(_ name: String) -> Bool { UserDefaults.standard.bool(forKey: "cam.norecord." + name) }
+    private static func setNone(_ name: String, _ v: Bool) {
+        if hasNone(name) != v { UserDefaults.standard.set(v, forKey: "cam.norecord." + name) }
     }
 
     /// 新的一页并进来：以前翻出来的还留着；这页管到的时间里对方没有的就是删掉了。

@@ -36,6 +36,8 @@ enum DeviceKind: String, Codable, CaseIterable, Identifiable {
     }
 
     var hasVideo: Bool { self != .computer }
+    /// 这类设备会记录像的（具体哪台记不记，看 Device.records）
+    var keeps: Bool { self == .camera || self == .android }
     /// 夹着大疆手持云台
     var hasGimbal: Bool { self == .iphone }
 

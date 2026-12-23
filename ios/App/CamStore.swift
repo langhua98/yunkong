@@ -87,8 +87,8 @@ final class CamStore: ObservableObject {
         if Date().timeIntervalSince(askedAt[n] ?? .distantPast) >= maxAge {
             askedAt[n] = Date()
             let rc = RemoteControl.shared
-            if await rc.send("cam_get", to: n, wait: 25, quiet: true),
-               let st = rc.reply("cam_get", from: n)?["state"] as? [String: Any] {
+            if await rc.send("cam_get", to: n, wait: 25, quiet: true), let r = rc.reply("cam_get", from: n),
+               let st = r["state"] as? [String: Any] ?? (RemoteControl.lacks(r) ? ["features": [String]()] as [String: Any] : nil) {   // 连设置都读不了的：只有画面
                 var c = of(n)
                 c.take(st, n)
                 all[n] = c
@@ -150,14 +150,15 @@ final class CamStore: ObservableObject {
         return turns[d.name] ?? (UserDefaults.standard.object(forKey: Self.key(d.name)) as? Bool) ?? false
     }
 
-    /// 问一次「云台状态」：门铃回 ok，普通监控回「不支持」，结果记在手机上，以后不再问
+    /// 问一次「云台状态」：门铃回 ok，普通监控回「不支持」，结果记在手机上。能转的以后不再问；
+    /// 不能转的每次打开 App 再问一次，家里电脑后来接上了，按钮自己会出来
     private func probe(_ n: String) async {
-        guard UserDefaults.standard.object(forKey: Self.key(n)) == nil, turns[n] == nil else { return }
+        guard !UserDefaults.standard.bool(forKey: Self.key(n)), turns[n] == nil else { return }
         let rc = RemoteControl.shared
         guard await rc.send("gimbal", to: n, wait: 20, extra: ["action": "status"], quiet: true),
               let r = rc.reply("gimbal", from: n) else { return }
         let ok = (r["ok"] as? Bool) ?? false
-        guard ok || ((r["text"] as? String) ?? "").contains("不支持") else { return }
+        guard ok || RemoteControl.lacks(r) else { return }
         if !Demo.on { UserDefaults.standard.set(ok, forKey: Self.key(n)) }
         turns[n] = ok
     }

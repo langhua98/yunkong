@@ -65,7 +65,7 @@ final class Viewer: ObservableObject {
             return
         }
         opened = true
-        if device.records { Task { await m.today(20) } }
+        if device.kind.keeps { Task { await m.today(20) } }   // 说过不记录像的也问一次，也许现在能记了
         guard let name else { live(); Task { await loadDay(day) }; return }
         if let e = m.events.first(where: { $0.name == name }) { play(e); return }
         begin(.clip)

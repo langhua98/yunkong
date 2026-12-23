@@ -4,7 +4,7 @@ import UIKit
 // 演示模式：只在启动参数里有 -demo 时打开（GitHub 上用模拟器截图、自动点一遍用，正常打开 App 永远不会进来）。
 // 放几台假设备、假状态、假录像；不连云盘、不发指令、不存东西。
 // 画面用 ios/scripts/demo/ 里的图（自己做的三维场景，只放进模拟器版），没有图就用代码画一间屋子。
-// -screen home | home4（四台）| device | past | pad | live | tall（竖着全屏）| liveset | phone | om（大疆云台）| set | zones | recset | monitor
+// -screen home | home4（四台）| only（只有画面、能转的摄像头）| device | past | pad | live | tall（竖着全屏）| liveset | phone | om（大疆云台）| set | zones | recset | monitor
 //         | feed | events | detail | settings | add：一打开就停在哪一页。
 // -night：晚上。时间固定成下午 3:26 / 晚上 9:40，每次截的图都一样。
 enum Demo {
@@ -30,6 +30,7 @@ enum Demo {
         case "device", "pad", "live", "tall": [.device("前门")]
         case "past": [.device("前门", at: "door-1024")]
         case "phone", "om": [.device("Vania")]
+        case "only": [.device("云台监控")]
         case "liveset": [.device("A")]
         case "set": [.device("前门"), .deviceSet("前门")]
         case "recset": [.device("监控"), .deviceSet("监控")]
@@ -67,6 +68,10 @@ enum Demo {
         let d = UserDefaults.standard
         for k in ["cam.features.前门", "cam.bell.前门", "gimbal.supported.前门", "cam.features.监控", "cam.bell.监控",
                   "gimbal.supported.监控", "liveStats", "gimbal.step", "actSecs"] { d.removeObject(forKey: k) }
+        d.set([String](), forKey: "cam.features.云台监控")
+        d.set(true, forKey: "cam.norecord.云台监控")
+        d.set(true, forKey: "cam.silent.云台监控")
+        d.set(true, forKey: "gimbal.supported.云台监控")
         d.set(["torch", "flip", "quality", "talk", "settings", "gimbal", "info", "record"], forKey: "cam.features.前门")
         d.set(true, forKey: "cam.bell.前门")
         d.set(true, forKey: "gimbal.supported.前门")
@@ -84,8 +89,9 @@ enum Demo {
                                               "ring_volume": 80, "mic_gain": 120, "color_night": false, "track": true, "guard": true,
                                               "zones": [["x1": 20, "y1": 30, "x2": 82, "y2": 96]]] as [String: Any]]
             }
+            if dev == "云台监控" { return ["ok": true, "state": ["features": [String]()] as [String: Any]] }
             return ["ok": true, "state": ["brightness": 50, "contrast": 55, "led": false, "night": false] as [String: Any]]
-        case "gimbal": return ["ok": dev == "前门" || dev == "Vania", "text": "转好了"]
+        case "gimbal": return ["ok": ["前门", "云台监控", "Vania"].contains(dev), "text": "转好了"]
         case "info": return ["ok": true, "text": "电量：64%（在充电）"]
         default: return ["ok": true, "text": "好了"]
         }
@@ -98,7 +104,7 @@ enum Demo {
         Device(name: "前门", kind: .camera),
         Device(name: "监控", alias: "阳台", kind: .camera),
         Device(name: "A", alias: "客厅", kind: .android),
-    ] + (["", "home"].contains(screen) ? [] : [Device(name: "Vania", alias: "书房", kind: .iphone)])
+    ] + (["", "home"].contains(screen) ? [] : [screen == "only" ? Device(name: "云台监控", kind: .camera) : Device(name: "Vania", alias: "书房", kind: .iphone)])
 
     static var status: [String: DeviceStatus] {
         let n = now

@@ -56,7 +56,7 @@ struct DeviceSettings: View {
         } message: { Text("只是从这个 App 里删掉，那台设备上什么都不会变。") }
         .confirmationDialog("检查镜头转动？", isPresented: $checking, titleVisibility: .visible) {
             Button("开始") { selfcheck() }
-        } message: { Text("门铃会自己上下左右转一圈，大约 20 秒，转完不会回到原来的位置，要用方向键转回来。") }
+        } message: { Text("镜头会自己上下左右转一圈，大约 20 秒，转完不会回到原来的位置，要用方向键转回来。") }
         .onAppear { if Demo.screen == "recset" { recording = true } }
     }
 
@@ -92,9 +92,9 @@ struct DeviceSettings: View {
             }
         }
         if cams.canTurn(device) {
-            SetGroup(title: "转镜头", help: "检查时门铃会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。") {
+            SetGroup(title: "转镜头", help: door ? "检查时镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。" : "") {
                 Row { Text("一下转多少"); Spacer(minLength: 8); GimbalStepPicker() }
-                GoRow(title: "检查镜头转动", busy: control.isPending("gimbal", on: n)) { checking = true }
+                if door { GoRow(title: "检查镜头转动", busy: control.isPending("gimbal", on: n)) { checking = true } }   // 只有门铃会自检
             }
         }
     }
@@ -158,7 +158,7 @@ struct DeviceSettings: View {
             GoRow(title: "上次回应", value: asking ? "" : devices.presence(n) == .noAnswer ? "刚才没回应" : s?.lastSeen.map { Format.ago($0) } ?? "还没问过",
                   busy: asking) { asker.ask(device, "info", wait: 25) }
             GoRow(title: "改名字和口令") { editing = true }
-            if cam && (!CamSettings.isBell(n) || c.has("record")) { GoRow(title: "录像") { recording = true } }
+            if cam && device.records && (!CamSettings.isBell(n) || c.has("record")) { GoRow(title: "录像") { recording = true } }
             if cam && c.has("synctime") && !door {
                 DoRow(title: "对时间", button: "对一下", busy: busy.contains("time")) {
                     once("time") { if await cams.set(n, ["sync_time": true]) != nil { Toast.shared.show("时间对好了") } }
