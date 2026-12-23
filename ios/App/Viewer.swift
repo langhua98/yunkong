@@ -1,0 +1,335 @@
+import AVFoundation
+import SwiftUI
+import UIKit
+
+// 看一台设备：实时，或者以前的某一段。设备页的画面、时间条、按钮、谁来过都看它。
+// live 实时；clip 有人来、有动静的一段；seg 全天录像里的某一刻（只有监控、门铃有，10 分钟一段）。
+
+/// 正在看几点。一秒变两次，单独放，免得整页跟着重画
+@MainActor
+final class Playhead: ObservableObject {
+    @Published var at = Date()
+}
+
+@MainActor
+final class Viewer: ObservableObject {
+    enum Mode { case live, clip, seg }
+    private enum Hold { case none, tile, full }
+
+    let device: Device
+    let m: RemoteMonitor
+    let head = Playhead()
+
+    @Published private(set) var mode = Mode.live
+    @Published private(set) var event: MonitorEvent?
+    @Published private(set) var seg: RecPiece?
+    /// 时间条和列表现在是哪一天（yyyy-MM-dd）
+    @Published private(set) var day = RecDay.today
+    @Published private(set) var fail = ""
+    @Published private(set) var note = ""
+    @Published private(set) var player: AVPlayer?
+    /// 每天录了哪些（问过的）
+    @Published private(set) var recs: [String: RecDay] = [:]
+    @Published private(set) var asking: Set<String> = []
+    /// 正在放的文件（存下来用）
+    private(set) var url: URL?
+
+    private let aux = RemoteMonitor()   // 问时间轴用，它的提示不和列表的混在一起
+    private var gen = 0
+    private var held = Hold.none
+    private var idle: Task<Void, Never>?
+    private var timeObs: Any?
+    private var endObs: NSObjectProtocol?
+    private var opened = false
+    private var onScreen = false
+    private var day0 = RecDay.today   // 打开时的今天（过了半夜要换）
+
+    init(_ d: Device) {
+        device = d
+        m = RecordHub.shared.of(d.name)
+        aux.use(d.name)
+    }
+
+    var video: RemoteVideo { LiveHub.shared.video(device.name) }
+    var past: Bool { mode != .live || day != RecDay.today }
+    var segments: [RecPiece] { recs[day]?.segments ?? [] }
+    var loadingDay: Bool { asking.contains(day) }
+
+    // MARK: 打开、离开
+
+    /// at：打开就放这一段（从首页、动态点进来的）；nil = 看现在
+    func appear(at name: String?) {
+        onScreen = true
+        guard !opened else {   // 从设置、全屏回来
+            if mode == .live { goLive() }
+            return
+        }
+        opened = true
+        if device.records { Task { await m.fresh(20) } }
+        guard let name else { live(); Task { await loadDay(day) }; return }
+        if let e = m.events.first(where: { $0.name == name }) { play(e); return }
+        begin(.clip)
+        let g = gen
+        Task {
+            await m.fresh(0)
+            guard g == gen else { return }
+            if let e = m.events.first(where: { $0.name == name }) { play(e) }
+            else { Toast.shared.show("这段找不到了，可能已经删掉"); live() }
+        }
+    }
+
+    func disappear() {
+        onScreen = false
+        player?.pause()
+        idle?.cancel()
+        hold(.none)
+    }
+
+    /// 开着的时候每分钟看一次有没有新的
+    func watch() async {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 60_000_000_000)
+            guard !Task.isCancelled else { return }
+            if day0 != RecDay.today {   // 过了半夜
+                if day == day0 && mode == .live { day = RecDay.today }
+                day0 = RecDay.today
+            }
+            if device.records { await m.fresh(45) }
+            if day == RecDay.today { await loadDay(day) }
+        }
+    }
+
+    // MARK: 实时
+
+    /// 占着直播：full 有声音、清楚；tile 不出声；none = 放手
+    private func hold(_ use: Hold) {
+        guard use != held, device.kind.hasVideo else { return }
+        let was = held, hub = LiveHub.shared
+        held = use
+        if use == .full { hub.acquire(device, .full) } else if use == .tile { hub.acquire(device, .tile) }
+        if was == .full { hub.release(device, .full) } else if was == .tile { hub.release(device, .tile) }
+    }
+
+    func live() {
+        halt()
+        idle?.cancel()
+        mode = .live; event = nil; seg = nil; fail = ""; note = ""; day = RecDay.today
+        goLive()
+    }
+
+    private func goLive() {
+        guard onScreen else { return }
+        hold(.full)
+        // 刚才看录像时关掉的声音开回来（不用重新连）
+        if LivePrefs.sound { video.setSound(true) }
+    }
+
+    /// 看以前的：直播马上不出声；监控留 45 秒，回来不用重新连
+    private func leaveLive() {
+        guard held == .full else { return }
+        video.setSound(false)
+        guard device.kind == .camera else { hold(.none); return }
+        if video.running, video.audioRequested { LiveHub.shared.setSound(device, false) }
+        hold(.tile)
+        idle = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 45_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.hold(.none)
+        }
+    }
+
+    // MARK: 以前的
+
+    private func halt() {
+        gen += 1
+        if let o = timeObs, let p = player { p.removeTimeObserver(o) }
+        timeObs = nil
+        if let o = endObs { NotificationCenter.default.removeObserver(o) }
+        endObs = nil
+        player?.pause()
+        player = nil; url = nil
+    }
+
+    private func begin(_ mode: Mode) {
+        halt()
+        leaveLive()
+        self.mode = mode
+        event = nil; seg = nil; fail = ""; note = ""
+    }
+
+    func play(_ e: MonitorEvent) {
+        begin(.clip)
+        event = e; head.at = e.at; day = RecDay.key(e.at)
+        let g = gen, that = day
+        Task { await loadDay(that) }
+        guard e.hasMedia else {
+            fail = e.thumb == nil ? "这次没有录像" : "这次只拍了照片，没有录像"
+            return
+        }
+        guard !Demo.on else { return }
+        Task {
+            let got = await m.open(e)
+            guard g == gen else { return }
+            guard let got else { fail = m.note.isEmpty ? "这段打不开" : m.note; return }
+            await show(got, base: e.at, offset: 0, g) { [m] in await m.fetch(e, viaRelay: false) }
+        }
+    }
+
+    func play(_ piece: RecPiece, offset: TimeInterval) {
+        begin(.seg)
+        seg = piece; head.at = piece.at.addingTimeInterval(offset); day = RecDay.key(piece.at)
+        guard !Demo.on else { return }
+        let g = gen, that = day
+        Task {
+            var s = piece
+            if s.path.isEmpty {   // 手里的列表是之前拉的，可能已经传好了：重新问一次
+                await loadDay(that, force: true)
+                guard g == gen else { return }
+                s = recs[that]?.segments.first { $0.name == piece.name } ?? piece
+                seg = s
+            }
+            guard !s.path.isEmpty else {
+                fail = s.live ? "这一段还在录，最多再等 10 分钟就能看" : "这一段还在往云盘传，等一会儿再点"
+                return
+            }
+            let got = await RecPiece.stream(s.path)
+            guard g == gen else { return }
+            guard let got else { fail = "云盘打不开这一段，再点一下试试"; return }
+            await show(got, base: s.at, offset: offset, g) { await RecPiece.download(s.path) }
+            guard g == gen, player != nil else { return }
+            endObs = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: player?.currentItem,
+                                                            queue: .main) { [weak self] _ in
+                Task { @MainActor in self?.next(after: s, g) }
+            }
+        }
+    }
+
+    /// 后面紧接着（隔不到 1 分钟）还有就接着放
+    private func next(after s: RecPiece, _ g: Int) {
+        guard g == gen, let n = segments.first(where: { $0.at > s.at }), n.at.timeIntervalSince(s.end) < 60 else { return }
+        play(n, offset: 0)
+    }
+
+    /// 放起来。等它能放了再露面；中转放不了（出错，或者 20 秒没动静）就整段下下来放
+    private func show(_ u: URL, base: Date, offset: TimeInterval, _ g: Int, fallback: @escaping () async -> URL?) async {
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        let p = AVPlayer(url: u)
+        for _ in 0..<200 where p.currentItem?.status == .unknown {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard g == gen else { return }
+        }
+        guard p.currentItem?.status == .readyToPlay else {
+            guard !u.isFileURL else { fail = "这段放不了，可能录坏了"; return }
+            note = "放得不顺，换一条路取，会慢一点…"
+            let local = await fallback()
+            guard g == gen else { return }
+            guard let local else { fail = "云盘也取不到这一段，等一会儿再试"; return }
+            await show(local, base: base, offset: offset, g, fallback: { nil })
+            return
+        }
+        if offset > 1 {
+            _ = await p.seek(to: CMTime(seconds: offset, preferredTimescale: 600), toleranceBefore: .zero,
+                             toleranceAfter: CMTime(seconds: 1, preferredTimescale: 600))
+            guard g == gen else { return }
+        }
+        note = ""
+        url = u
+        player = p
+        timeObs = p.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] t in
+            guard t.seconds.isFinite else { return }
+            MainActor.assumeIsolated { self?.head.at = base.addingTimeInterval(t.seconds) }   // 回调在主线程（queue: .main）
+        }
+        if onScreen { p.play() }
+    }
+
+    // MARK: 时间条
+
+    /// 从这个时间开始看。near：离哪一次有人来不到这么多秒，就放那一次
+    func play(at t: Date, near: TimeInterval) {
+        let key = RecDay.key(t)
+        if let e = Self.nearest(marks(key), t, near) { play(e); return }
+        if let (s, offset) = Self.pick(recs[key]?.segments ?? [], t) { play(s, offset: offset); return }
+        begin(.seg)
+        seg = RecPiece(name: "", at: t, dur: 0, path: "")
+        head.at = t; day = key
+        guard asking.contains(key) else { fail = "这个时间没有录像"; return }
+        note = "正在找这个时间的录像…"
+        let g = gen
+        Task {
+            while asking.contains(key), g == gen { try? await Task.sleep(nanoseconds: 200_000_000) }
+            if g == gen { play(at: t, near: near) }
+        }
+    }
+
+    nonisolated static func nearest(_ list: [MonitorEvent], _ t: Date, _ near: TimeInterval) -> MonitorEvent? {
+        list.filter { abs($0.at.timeIntervalSince(t)) <= near }
+            .min { abs($0.at.timeIntervalSince(t)) < abs($1.at.timeIntervalSince(t)) }
+    }
+
+    /// 这个时间在哪一段的第几秒；落在空白处，后面 10 分钟里有就从那段开头
+    nonisolated static func pick(_ segs: [RecPiece], _ t: Date) -> (RecPiece, TimeInterval)? {
+        if let s = segs.first(where: { $0.at <= t && t < $0.end }) { return (s, t.timeIntervalSince(s.at)) }
+        if let s = segs.first(where: { $0.at > t && $0.at.timeIntervalSince(t) < 600 }) { return (s, 0) }
+        return nil
+    }
+
+    /// 换一天看：时间条和下面的列表换过去，画面等点了再换
+    func open(day d: String) {
+        if mode != .live { live() }
+        day = d
+        Task { await loadDay(d) }
+        Task { await m.back(to: RecDay.start(d)) }
+    }
+
+    /// 这天有人来、有动静的，新的在前。时间轴上多出来的（列表里没有的）也算
+    func marks(_ d: String) -> [MonitorEvent] {
+        let from = RecDay.start(d), to = from.addingTimeInterval(86_400)
+        var out = m.events.filter { $0.at >= from && $0.at < to }
+        for e in recs[d]?.events ?? [] where !out.contains(where: { $0.name == e.name || abs($0.at.timeIntervalSince(e.at)) < 3 }) {
+            out.append(e)
+        }
+        return out.sorted { $0.at > $1.at }
+    }
+
+    /// 有人来过的日子
+    var dots: Set<String> { Set(m.events.filter(\.isPerson).map { RecDay.key($0.at) }) }
+
+    /// 问家里电脑这天录了哪些（只有监控、门铃有全天录像）
+    func loadDay(_ d: String, force: Bool = false) async {
+        if Demo.on { if device.kind == .camera { recs[d] = Demo.recDay(d, device.name) }; return }
+        guard device.kind == .camera, !asking.contains(d) else { return }
+        if !force, let r = recs[d], d != RecDay.today || Date().timeIntervalSince(r.loadedAt) < 110 { return }
+        asking.insert(d)
+        defer { asking.remove(d) }
+        guard let r = await aux.call("timeline", ["day": d], wait: 25), (r["ok"] as? Bool) != false else { return }
+        recs[d] = RecDay(r)
+    }
+
+    func remove() async {
+        guard let e = event else { return }
+        guard await m.delete(e) else { Toast.shared.show(m.note.isEmpty ? "没删掉" : m.note); return }
+        for k in recs.keys { recs[k]?.events.removeAll { $0.name == e.name } }
+        Toast.shared.show("删掉了")
+        if event?.name == e.name { live() }
+    }
+}
+
+// MARK: 存下来
+
+/// 把正在放的这段存到相册或者分享出去（边下边放的先整段下到手机）
+@MainActor
+enum ClipSaver {
+    static func file(_ u: URL) async -> URL? {
+        if u.isFileURL { return u }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mov")
+        return await CloudFiles.downloadStream(u, to: tmp) ? tmp : nil
+    }
+
+    static func album(_ u: URL) async -> String {
+        guard let f = await file(u) else { return "没下下来，等一会儿再试" }
+        guard UIVideoAtPathIsCompatibleWithSavedPhotosAlbum(f.path) else { return "这段存不进相册，用「分享」试试" }
+        UISaveVideoAtPathToSavedPhotosAlbum(f.path, nil, nil, nil)
+        return "存到相册了"
+    }
+}

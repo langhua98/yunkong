@@ -1,6 +1,6 @@
 # 小橘云控（iPhone App）。GitHub Actions 的 Mac 机器上 `xcodegen generate` 生成 Xcode 工程再编译
 # （.github/workflows/ios.yml），编出来是没签名的 ipa，用 SideStore 或自己的证书签名后安装。
-# App/ 是入口和设置，Remote/ 是云控页面（和小橘推送同一份），Shared/ 是从小橘推送拿来的共用文件。
+# App/ 是界面，Remote/ 是发指令、收画面（最早从小橘推送拿来的），Shared/ 是颜色和云盘。
 name: Yunkong
 options:
   bundleIdPrefix: com.langhua98.xiaoju
@@ -11,7 +11,7 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.4.0"
+    MARKETING_VERSION: "0.5.0"
     CURRENT_PROJECT_VERSION: "1"
     CODE_SIGN_STYLE: Automatic
 targets:
@@ -19,6 +19,14 @@ targets:
     type: application
     platform: iOS
     sources: [App, Remote, Shared]
+    postBuildScripts:
+      # 演示用的示例图只放进模拟器版，正式的 ipa 里没有
+      - name: Demo pictures
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$PLATFORM_NAME" = iphonesimulator ]; then
+            cp "$SRCROOT"/scripts/demo/*.jpg "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/"
+          fi
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.langhua98.xiaoju.yunkong
@@ -32,7 +40,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UILaunchScreen: {}
-        # 平时只竖屏（AppDelegate 管），全屏看画面、看回放时才转横屏
+        # 平时只竖屏（AppDelegate 管），全屏看画面、放录像时才能横过来
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         ITSAppUsesNonExemptEncryption: false
         # 移动侦测的录像、照片可以存到相册
@@ -43,3 +51,34 @@ targets:
         NSLocalNetworkUsageDescription: 实时画面在同一个 Wi‑Fi 里直接连对方手机，更快更省流量
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+  # 自动点一遍（演示模式）：GitHub 上跑，见 .github/workflows/ios.yml 的 screens
+  YunkongUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [UITests]
+    dependencies:
+      - target: Yunkong
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.langhua98.xiaoju.yunkong.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TARGETED_DEVICE_FAMILY: "1"
+  YunkongTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: Yunkong
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.langhua98.xiaoju.yunkong.tests
+        GENERATE_INFOPLIST_FILE: "YES"
+schemes:
+  Yunkong:
+    build:
+      targets:
+        Yunkong: all
+        YunkongUITests: [test]
+        YunkongTests: [test]
+    test:
+      targets: [YunkongTests, YunkongUITests]

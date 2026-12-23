@@ -235,8 +235,8 @@ function setPage(sc, name, parent = href("d", name)) {
         door() && section("声音", [bar("门铃音量", "ring_volume"), bar("门口收音", "mic_gain", { max: 200, unit: "%", fallback: 100 })], "门口收音：听门口的声音时放大还是调小，100% 是原样，马上生效。"),
         gimbal.can(n) === true && section("转镜头", [h("div", { class: "line" }, h("span", { class: "grow" }, "一下转多少"), stepSeg(sc)),
           sc.region(["gimbal"], () => rowGo("检查镜头转动", "", async () => {
-            if (await confirmBox("检查镜头转动？", "门铃会自己上下左右转一圈，大约 1 分钟，这会儿先别按方向键。", "开始", false)) { const r = await g.run("selfcheck", 60); if (isOK(r)) toast(firstLine(r.text) || "转好了"); }
-          }, g.busy))], "检查时门铃会自己上下左右转一圈，大约 1 分钟，这会儿先别按方向键。")];
+            if (await confirmBox("检查镜头转动？", "门铃会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。", "开始", false)) { const r = await g.run("selfcheck", 60); if (isOK(r)) toast(firstLine(r.text) || "转好了"); }
+          }, g.busy))], "检查时门铃会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键转回来。")];
     }),
     d.kind === "android" && section("有人来", rowGo("有人来就录、提醒", "", () => go(href("d", n, "monitor")))),
     (d.kind === "android" || d.kind === "iphone") && sc.region(["pending", "prefs"], () => phoneTools(sc, d)),

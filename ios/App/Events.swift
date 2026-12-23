@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// 事件：发出去的每条指令的结果（回执、失败、取消），带照片。存在手机上，最多留 300 条。
+// 最近做过的：发出去的每条指令的结果（回执、失败、取消），带照片、录音。存在手机上，最多留 300 条。
 
 struct ConsoleEvent: Codable, Identifiable, Hashable {
     enum Outcome: String, Codable { case ok, failed, note }
@@ -13,18 +13,12 @@ struct ConsoleEvent: Codable, Identifiable, Hashable {
     var text: String
     var outcome: Outcome
     var hasImage: Bool
+    /// 录音的文件后缀（m4a、wav…），没有录音是 nil（老记录也是）
+    var sound: String?
 
     var symbol: String {
         if outcome == .failed { return "exclamationmark.triangle.fill" }
         return Self.symbol(action)
-    }
-
-    var tint: Color {
-        switch outcome {
-        case .failed: return Theme.warning
-        case .note: return Color(uiColor: .systemGray)
-        case .ok: return Self.tint(action)
-        }
     }
 
     static func symbol(_ action: String) -> String {
@@ -32,19 +26,6 @@ struct ConsoleEvent: Codable, Identifiable, Hashable {
          "ring": "bell.fill", "info": "info.circle.fill", "bench": "speedometer", "vibrate": "iphone.radiowaves.left.and.right",
          "gimbal": "move.3d", "update": "arrow.down.circle.fill", "video": "video.fill", "cancel": "xmark.circle.fill"][action]
             ?? "bubble.left.fill"
-    }
-
-    static func tint(_ action: String) -> Color {
-        switch action {
-        case "photo", "video": return Color(uiColor: .systemBlue)
-        case "audio": return Color(uiColor: .systemPink)
-        case "location": return Color(uiColor: .systemGreen)
-        case "torch": return Color(uiColor: .systemYellow)
-        case "ring", "vibrate": return Color(uiColor: .systemOrange)
-        case "gimbal": return Color(uiColor: .systemPurple)
-        case "update", "bench": return Color(uiColor: .systemTeal)
-        default: return Color(uiColor: .systemGray)
-        }
     }
 
     /// 第一行（列表里只显示开头）
@@ -81,8 +62,11 @@ final class EventStore: ObservableObject {
         return events.filter { $0.target == target }
     }
 
-    func add(target: String, action: String, text: String, outcome: ConsoleEvent.Outcome, image: UIImage?) {
-        let e = ConsoleEvent(date: Date(), target: target, action: action, text: text, outcome: outcome, hasImage: image != nil)
+    func add(target: String, action: String, text: String, outcome: ConsoleEvent.Outcome, image: UIImage?,
+             sound: (data: Data, type: String)? = nil) {
+        let e = ConsoleEvent(date: Date(), target: target, action: action, text: text, outcome: outcome, hasImage: image != nil,
+                             sound: persist ? sound?.type : nil)
+        if persist, let sound { try? sound.data.write(to: soundURL(e.id, sound.type)) }
         if let image {
             images[e.id] = image
             if persist {
@@ -107,6 +91,13 @@ final class EventStore: ObservableObject {
         return i
     }
 
+    /// 录音的文件
+    func sound(_ e: ConsoleEvent) -> URL? {
+        guard let t = e.sound else { return nil }
+        let u = soundURL(e.id, t)
+        return FileManager.default.fileExists(atPath: u.path) ? u : nil
+    }
+
     func delete(_ e: ConsoleEvent) {
         events.removeAll { $0.id == e.id }
         drop(e)
@@ -122,11 +113,14 @@ final class EventStore: ObservableObject {
 
     private func drop(_ e: ConsoleEvent) {
         images[e.id] = nil
-        if persist, e.hasImage { try? FileManager.default.removeItem(at: imageURL(e.id)) }
+        guard persist else { return }
+        if e.hasImage { try? FileManager.default.removeItem(at: imageURL(e.id)) }
+        if let t = e.sound { try? FileManager.default.removeItem(at: soundURL(e.id, t)) }
     }
 
     private static var listURL: URL { Storage.root.appendingPathComponent("events.json") }
     private func imageURL(_ id: UUID) -> URL { Storage.folder("events").appendingPathComponent(id.uuidString + ".jpg") }
+    private func soundURL(_ id: UUID, _ type: String) -> URL { Storage.folder("events").appendingPathComponent(id.uuidString + "." + type) }
 
     private func save() {
         guard persist, let d = try? JSONEncoder().encode(events) else { return }

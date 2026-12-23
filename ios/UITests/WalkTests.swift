@@ -1,0 +1,164 @@
+import XCTest
+
+// 自动点一遍（演示模式，假设备、假录像）：首页 → 看录像 → 回到现在 → 拖时间条 → 转镜头 → 设置 → 全屏 → 动态。
+// 看的是「点了以后页面对不对」，好不好看由截图管（scripts/screens.sh）。
+@MainActor
+final class WalkTests: XCTestCase {
+    private var app: XCUIApplication!
+
+    override func setUp() async throws {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchArguments = ["-demo", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+    }
+
+    private func open(_ more: String...) { app.launchArguments += more; app.launch() }
+    private func any(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+
+    private func see(_ e: XCUIElement, _ what: String, _ seconds: TimeInterval = 15, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertTrue(e.waitForExistence(timeout: seconds), "没出现：\(what)\n\(app.debugDescription.prefix(6000))", file: file, line: line)
+    }
+
+    private func gone(_ e: XCUIElement, _ what: String, file: StaticString = #filePath, line: UInt = #line) {
+        let x = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: e)
+        XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 10), .completed, "没消失：\(what)", file: file, line: line)
+    }
+
+    private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
+        app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
+    }
+
+    /// 首页那排小图：在屏幕外面的先滑过来再点
+    private func pickStrip(_ id: String) {
+        let e = any("strip-" + id), w = app.frame.width
+        for _ in 0..<6 {
+            let f = e.frame
+            if f.minX >= 0 && f.maxX <= w { break }
+            let left = f.midX > w / 2
+            at(w * (left ? 0.8 : 0.2), f.midY).press(forDuration: 0.05, thenDragTo: at(w * (left ? 0.2 : 0.8), f.midY))
+        }
+        e.tap()
+    }
+
+    /// 首页：默认挑最近来的人；点大图放那一次；回到现在
+    func testHomeToRecordingAndBack() {
+        open()
+        see(any("hero"), "大图", 60)
+        XCTAssertTrue(any("hero").label.contains("10:24"), "大图应该是 10:24 来的人：\(any("hero").label)")
+        pickStrip("now")
+        XCTAssertTrue(any("hero").label.contains("现在的样子"), any("hero").label)
+        pickStrip("前门|door-1024")
+        any("hero").tap()
+        see(any("stage-past"), "录像")
+        see(app.buttons["存下来"], "存下来")
+        app.buttons["回到现在"].tap()
+        see(any("stage-live"), "现在的画面")
+        see(app.buttons["按住说话"], "按住说话")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        see(any("hero"), "回到首页")
+        XCTAssertTrue(app.tabBars.buttons["家里"].waitForExistence(timeout: 5), "回到首页要有下面的标签")
+    }
+
+    /// 时间条：往回拖就放以前的，拖到最右回到现在
+    func testTimeline() {
+        open("-screen", "device")
+        let bar = any("timeline")
+        see(bar, "时间条", 60)
+        XCTAssertEqual(bar.value as? String, "现在")
+        func drag(_ from: CGFloat, _ to: CGFloat) {
+            let a = bar.coordinate(withNormalizedOffset: CGVector(dx: from, dy: 0.5)), b = bar.coordinate(withNormalizedOffset: CGVector(dx: to, dy: 0.5))
+            a.press(forDuration: 0.05, thenDragTo: b, withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        drag(0.3, 0.7)
+        see(any("stage-past"), "拖回去以后放录像")
+        XCTAssertNotEqual(bar.value as? String, "现在")
+        drag(0.9, 0.1)
+        see(any("stage-live"), "拖到最右回到现在")
+        XCTAssertEqual(bar.value as? String, "现在")
+    }
+
+    /// 按钮：转镜头、按住说话、补光灯、截图、别的日子
+    func testButtons() {
+        open("-screen", "device")
+        see(app.buttons["按住说话"], "按住说话", 60)
+        app.buttons["转镜头"].tap()
+        see(app.buttons["往左"], "方向盘")
+        app.buttons["往左"].tap()
+        app.buttons["往上"].tap()
+        app.buttons["中"].tap()
+        XCTAssertTrue(app.buttons["中"].isSelected)
+        app.buttons["转镜头"].tap()
+        gone(app.buttons["往左"], "方向盘")
+        app.buttons["按住说话"].press(forDuration: 1.5)
+        see(app.buttons["按住说话"], "松手以后还在")
+        app.buttons["补光灯"].tap()
+        XCTAssertTrue(app.buttons["补光灯"].wait(for: \.isSelected, toEqual: true, timeout: 8), "补光灯要亮起来")
+        app.buttons["截图"].firstMatch.tap()
+        see(app.staticTexts["截图存到相册了"], "说一声存好了")
+        any("other-days").tap()
+        see(app.staticTexts["昨天"].firstMatch, "昨天")
+        any("event-door-1024").tap()
+        see(any("stage-past"), "点卡片放录像")
+        app.buttons["删掉"].tap()
+        let sure = app.buttons.matching(NSPredicate(format: "label == '删掉' AND identifier != 'trash'")).firstMatch
+        see(sure, "确认删掉")
+        see(app.staticTexts.containing(NSPredicate(format: "label CONTAINS '回收站'")).firstMatch, "说明删掉以后去哪儿")
+        sure.tap()
+        see(any("stage-live"), "删掉以后回到现在")
+        gone(any("event-door-1024"), "删掉的那张卡片")
+    }
+
+    /// 这台的设置：开关、滑块、看哪些地方
+    func testDeviceSettings() {
+        open("-screen", "set")
+        let s = app.switches.containing(NSPredicate(format: "label CONTAINS '有人来就录'")).firstMatch
+        see(s, "有人来就录", 60)
+        let was = s.value as? String
+        s.switches.firstMatch.exists ? s.switches.firstMatch.tap() : s.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let x = expectation(for: NSPredicate(format: "value != %@", was ?? ""), evaluatedWith: s)
+        XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 8), .completed, "开关没变")
+        app.buttons.containing(NSPredicate(format: "label CONTAINS '看哪些地方'")).firstMatch.tap()
+        see(app.navigationBars["看哪些地方"], "看哪些地方")
+        app.buttons["保存"].tap()
+        see(app.navigationBars["前门的设置"], "存好以后回到设置")
+    }
+
+    /// 全屏：横过来，退出以后竖回来
+    func testFullScreen() {
+        open("-screen", "device")
+        see(app.buttons["全屏看"], "全屏按钮", 60)
+        app.buttons["全屏看"].tap()
+        see(app.buttons["退出全屏"], "全屏")
+        XCTAssertTrue(app.wait(for: \.isWide, toEqual: true, timeout: 10), "全屏要横过来")
+        // 4 秒不碰，按钮自己收起来；点一下画面再出来
+        gone(app.buttons["退出全屏"], "全屏的按钮")
+        for _ in 0..<5 where !any("timeline").exists {
+            let x = app.buttons["退出全屏"]
+            if !x.exists { at(app.frame.width / 2, app.frame.height / 2).tap() }
+            if x.waitForExistence(timeout: 2) { let f = x.frame; at(f.midX, f.midY).tap() }
+            _ = any("timeline").waitForExistence(timeout: 3)
+        }
+        see(any("timeline"), "回到设备页")
+        XCTAssertTrue(app.wait(for: \.isWide, toEqual: false, timeout: 10), "退出全屏要竖回来")
+    }
+
+    /// 动态：点一张卡片进去看；设置：最近做过的
+    func testFeedAndSettings() {
+        open("-screen", "feed")
+        see(any("event-door-1024"), "动态里有人来的大图", 60)
+        any("event-door-1024").tap()
+        see(any("stage-past"), "点进去放录像")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        see(app.tabBars.buttons["设置"], "标签")
+        app.tabBars.buttons["设置"].tap()
+        see(app.navigationBars["设置"], "设置页")
+        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS '最近做过的'")).firstMatch
+        for _ in 0..<6 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        see(app.navigationBars["最近做过的"], "最近做过的")
+    }
+}
+
+extension XCUIElement {
+    @objc var isWide: Bool { frame.width > frame.height }
+}

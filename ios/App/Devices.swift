@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-// 控制台的设备：名字（被控端信箱名，遥控/<名字>/收件）、显示名、类型；
+// 家里的设备：名字（被控端信箱名，遥控/<名字>/收件）、显示名、类型；
 // 每台的状态（最近一次回应、电量、夜视、上次画面）存在手机上，下次打开还在。
 
 enum DeviceKind: String, Codable, CaseIterable, Identifiable {
@@ -35,29 +35,8 @@ enum DeviceKind: String, Codable, CaseIterable, Identifiable {
         }
     }
 
-    /// 没有画面时卡片底色的色相
-    var tint: Color {
-        switch self {
-        case .android: Color(uiColor: .systemTeal)
-        case .iphone: Color(uiColor: .systemBlue)
-        case .camera: Color(uiColor: .systemIndigo)
-        case .computer: Color(uiColor: .systemGray)
-        }
-    }
-
-    /// 这类设备能做的事（监控走家里电脑的桥接，只有实时画面、夜视、信息）
-    var actions: [String] {
-        switch self {
-        case .android: ["photo", "front", "audio", "torch", "ring", "location", "vibrate", "info", "update"]
-        case .iphone: ["photo", "front", "audio", "torch", "ring", "location", "vibrate", "info"]
-        case .camera: ["torch", "led", "flip", "mirror", "synctime", "quality", "info"]
-        case .computer: ["info"]
-        }
-    }
-
     var hasVideo: Bool { self != .computer }
-    var hasPlayback: Bool { self == .android || self == .camera }
-    var hasMotion: Bool { self == .android }
+    /// 夹着大疆手持云台
     var hasGimbal: Bool { self == .iphone }
 
     /// 设备.json 里写的类型。门铃桥接写的是 doorbell，在 App 里按监控算（有哪些按钮看 cam_get 的 features）
@@ -98,7 +77,7 @@ struct DeviceStatus: Codable, Equatable {
     var lowBattery: Bool { (battery ?? 100) <= 20 && charging != true }
 }
 
-/// 在线状态：按最近一次回应算（被控端没有心跳，控制台下拉或发指令时才知道）
+/// 在线状态：按最近一次回应算（被控端没有心跳，首页刷新或发指令时才知道）
 enum Presence: Equatable {
     case online            // 5 分钟内回过话
     case seen(Date)        // 更早回过话
@@ -111,26 +90,6 @@ enum Presence: Equatable {
         guard let seen = s.lastSeen else { self = .unknown; return }
         self = now.timeIntervalSince(seen) < 300 ? .online : .seen(seen)
     }
-
-    var label: String {
-        switch self {
-        case .online: "在线"
-        case .seen(let d): Format.ago(d)
-        case .noAnswer: "没回应"
-        case .unknown: "未检查"
-        }
-    }
-
-    var color: Color {
-        switch self {
-        case .online: Theme.online
-        case .seen: Color(uiColor: .systemGray)
-        case .noAnswer: Theme.warning
-        case .unknown: Color(uiColor: .systemGray2)
-        }
-    }
-
-    var isOnline: Bool { self == .online }
 }
 
 enum Format {
@@ -234,10 +193,10 @@ final class DeviceStore: ObservableObject {
 
     // MARK: 自动找设备（不用再绑定一次）
 
-    /// 在云盘 /小橘推送/遥控/ 下面找已经在用的被控端，没在控制台上的自动加进来。
+    /// 在云盘 /小橘推送/遥控/ 下面找已经在用的被控端，还没放进「家里」的自动加进来。
     /// 算「在用」的：文件夹里有 设备.json（家里电脑的监控桥接写的，带类型和名字），
     /// 或者有 备用通道.json（安卓被控端 0.31+ 写的）。只有收件、录像这些的老测试文件夹不算。
-    /// 自己从控制台删掉的不会再加回来。
+    /// 自己从家里删掉的不会再加回来。
     private(set) var discovering = false
 
     func discover() async {
@@ -339,11 +298,11 @@ final class DeviceStore: ObservableObject {
         Task.detached { try? small.jpegData(compressionQuality: 0.8)?.write(to: url) }
     }
 
-    /// 下拉刷新：给每台发「设备信息」，回执回来就更新卡片
+    /// 首页刷新：给每台发「设备信息」，回执回来就更新卡片（没回应的卡片上会出黄标签，不再弹提示）
     func refreshAll() {
         guard !Demo.on else { return }
         for d in devices where !RemoteControl.shared.isPending("info", on: d.name) {
-            Task { await RemoteControl.shared.send("info", to: d.name, wait: 25) }
+            Task { await RemoteControl.shared.send("info", to: d.name, wait: 25, quiet: true) }
         }
     }
 

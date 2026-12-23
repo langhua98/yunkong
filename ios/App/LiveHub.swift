@@ -2,14 +2,14 @@ import Network
 import SwiftUI
 import UIKit
 
-// 每台设备只开一路实时画面，控制台小图、设备页大画面、全屏都看同一路：
+// 每台设备只开一路实时画面，首页小图、设备页大画面、全屏都看同一路：
 // 被控端一次只推一路（监控桥接收到新的直播指令会把旧的停掉），而且省流量、省对方的电。
 // - 只有小图在看：低清晰度、低帧率、不要声音（省流量）；
 // - 有大画面在看：按「画面设置」里的清晰度、帧率，要不要声音也按设置；
-// - 没人看了 1.5 秒才真的停（从控制台点进设备页时画面不断）。
-// - 监控（家里电脑的桥接）一开始就向它要声音，小图里只是不播：点进设备页、回到控制台、开关声音都不用重新连。
+// - 没人看了 1.5 秒才真的停（从首页点进设备页时画面不断）。
+// - 监控（家里电脑的桥接）一开始就向它要声音，小图里只是不播：点进设备页、回到首页、开关声音都不用重新连。
 //   以前点进设备页要声音就得重开一路，桥接收到新指令要把监控的直播停了重开、再等关键帧，
-//   这几秒一直卡在「对方开始推流了…」；回控制台又重开一次。声音只有 8 kHz μ-law（约 64 kbps），比画面小得多。
+//   这几秒一直卡在「对方开始推流了…」；回首页又重开一次。声音只有 8 kHz μ-law（约 64 kbps），比画面小得多。
 @MainActor
 final class LiveHub: ObservableObject {
     static let shared = LiveHub()
@@ -89,14 +89,40 @@ final class LiveHub: ObservableObject {
         restart(d, sound: on)
     }
 
-    /// 重新连一次（连不上时的「重新连接」）
+    /// 喇叭按钮：没开声音就开，开着就静音 / 取消静音
+    func toggleSound(_ d: Device) {
+        let v = video(d.name)
+        if LivePrefs.sound { v.muted.toggle(); return }
+        UserDefaults.standard.set(true, forKey: "liveSound")
+        v.muted = false
+        setSound(d, true)
+    }
+
+    /// 有人在看这台
+    func watched(_ name: String) -> Bool { (tiles[name] ?? 0) + (fulls[name] ?? 0) > 0 }
+
+    /// 截图：存相册、当「上次画面」、记到「最近做过的」。没画面返回 false
+    @discardableResult
+    func capture(_ d: Device) -> Bool {
+        guard let img = Demo.on ? Demo.liveFrame(d) : video(d.name).frame else { Toast.shared.show("还没有画面"); return false }
+        Haptics.medium()
+        if !Demo.on {
+            UIImageWriteToSavedPhotosAlbum(img, nil, nil, nil)
+            DeviceStore.shared.setSnapshot(img, for: d.name)
+        }
+        EventStore.shared.add(target: d.name, action: "video", text: "实时画面截图（存到相册了）", outcome: .ok, image: img)
+        Toast.shared.show("截图存到相册了")
+        return true
+    }
+
+    /// 重新连一次（连不上时的「再试一次」）
     func restart(_ d: Device, sound: Bool) {
         guard !Demo.on else { return }
         players[d.name]?.stop()
         start(d, full: isFull(d.name), sound: sound)
     }
 
-    /// 连不上的小图再试一次（控制台下拉时）
+    /// 连不上的再试一次（首页刷新时）
     func retryFailed() {
         for (name, v) in players where !v.running && ((tiles[name] ?? 0) + (fulls[name] ?? 0)) > 0 {
             if let d = devices[name] { start(d, full: isFull(name), sound: isFull(name) && LivePrefs.sound) }
@@ -163,21 +189,27 @@ enum LivePrefs {
         kind == .camera ? [:] : ["fps": fps, "width": width, "quality": quality]
     }
 
-    /// 控制台小图：always 一直播、wifi 只在 Wi-Fi 下播、off 不播（只显示上次画面）
+    /// 首页小图：always 一直播、wifi 只在 Wi-Fi 下播、off 不播（只显示上次画面）
     static var tilePreview: String { d.string(forKey: "tilePreview") ?? "always" }
 }
 
-/// 现在是不是 Wi-Fi（控制台小图「只在 Wi-Fi 下播」用）
+/// 现在是不是 Wi-Fi（小图「只在 Wi-Fi 下播」用）
 @MainActor
 final class Net: ObservableObject {
     static let shared = Net()
     @Published private(set) var onWiFi = true
+    /// 系统里开了「低数据模式」：不多下东西
+    @Published private(set) var saver = false
     private let monitor = NWPathMonitor()
 
     private init() {
         monitor.pathUpdateHandler = { path in
             let wifi = path.usesInterfaceType(.wifi) || path.usesInterfaceType(.wiredEthernet)
-            Task { @MainActor in Net.shared.onWiFi = wifi }
+            let saver = path.isConstrained
+            Task { @MainActor in
+                if Net.shared.onWiFi != wifi { Net.shared.onWiFi = wifi }
+                if Net.shared.saver != saver { Net.shared.saver = saver }
+            }
         }
         monitor.start(queue: DispatchQueue(label: "yunkong.net"))
     }
