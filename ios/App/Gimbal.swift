@@ -161,6 +161,8 @@ final class DriveLink {
     private var users: Set<ObjectIdentifier> = []
     /// 桥接进来又走了几回：越连不住隔越久再连
     private var lost = 0, readyAt = 0.0
+    /// 桥接说「这会儿不行」几回了（门铃还没醒）
+    private var nos = 0
 
     private init(_ name: String) { self.name = name }
 
@@ -229,7 +231,7 @@ final class DriveLink {
                 drop(min(60, 3 * pow(2, Double(lost - 1))))
                 return
             }
-            if n > 0, !ready { ready = true; readyAt = now }
+            if n > 0, !ready { ready = true; readyAt = now; nos = 0 }
         }
     }
 
@@ -241,7 +243,15 @@ final class DriveLink {
             if (got["ok"] as? Bool) != false { return }
             if RemoteControl.lacks(got) { Self.refused.insert(name) }
         } else if ready { return }
-        drop(30)
+        drop(min(30, 3 * pow(2, Double(nos))))   // 过几秒再问，越问越慢
+        nos += 1
+    }
+
+    /// 开始推了还没连上：不等了，马上再试一次
+    func hurry() {
+        guard ws == nil, again > now, watch != nil else { return }
+        again = 0
+        check()
     }
 
     /// 断开，过几秒再连
@@ -345,6 +355,7 @@ final class GimbalJog: ObservableObject {
             plan = StickPlan(style: Self.style(d), pace: Self.pace(d.name))
             stuck = false; round += 1; turns = 0
             linked = false
+            link?.hurry()
             pushing = true
             loop = Task { [weak self] in
                 while !Task.isCancelled {

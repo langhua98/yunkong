@@ -675,7 +675,7 @@ StickPlan.dead = 0.2;
 /** 摇杆的长连接（桥接报了 "drive" 才用，格式见 docs/电脑交接.md 的任务 17）：像对讲那样开一个房间，叫桥接进来听，
     推着的时候每 50 毫秒说一次现在推到哪，桥接带着电机一直转，中间不等来回。摇杆一摆出来就先连好；没连上照样能用 StickPlan 转 */
 class DriveLink {
-  constructor(name) { this.name = name; this.users = new Map(); this.ws = null; this.ready = false; this.again = 0; this.watch = 0; this.brakes = []; this.lost = this.readyAt = 0; }
+  constructor(name) { this.name = name; this.users = new Map(); this.ws = null; this.ready = false; this.again = 0; this.watch = 0; this.brakes = []; this.lost = this.readyAt = this.nos = 0; }
   get wanted() { return this.users.size > 0 && !document.hidden && !this.refused && !!cfg.token && (cams.of(this.name).state.features || []).includes("drive"); }
   /** alive 说摇杆还在不在页面上：都不在了就断开 */
   warm(alive) {
@@ -707,15 +707,17 @@ class DriveLink {
       if (this.ready && !n) {   // 进来又走了：越连不住隔越久再连
         this.lost = Date.now() - this.readyAt > 60000 ? 1 : this.lost + 1;
         this.drop(Math.min(60, 3 * 2 ** (this.lost - 1)) * 1000);
-      } else if (n > 0 && !this.ready) { this.ready = true; this.readyAt = Date.now(); }
+      } else if (n > 0 && !this.ready) { this.ready = true; this.readyAt = Date.now(); this.nos = 0; }
     };
     ws.onopen = async () => {
       const r = await relayCall(this.name, "gimbal", { action: "drive", room }, 15);
       if (this.ws !== ws || r && r.ok !== false || !r && this.ready) return;
       if (lacks(r)) this.refused = true;   // 桥接说没有：这次打开网页不再问
-      this.drop(30000);
+      this.drop(Math.min(30, 3 * 2 ** this.nos++) * 1000);   // 这会儿不行（门铃还没醒）：过几秒再问，越问越慢
     };
   }
+  /** 开始推了还没连上：不等了，马上再试一次 */
+  hurry() { if (!this.ws && this.again > Date.now()) { this.again = 0; this.check(); } }
   /** 断开，过 wait 毫秒再连 */
   drop(wait) { this.close(); this.again = Date.now() + wait; }
   close() {
@@ -764,6 +766,7 @@ class Gimbal {
     if (this.doing) return;
     if (!this.pushing) {
       this.plan = new StickPlan(this.style, this.pace); this.stuck = false; this.note = ""; this.linked = false;
+      if (this.link) this.link.hurry();
       this.timer = setInterval(() => { if (document.hidden || !alive()) this.release(); else this.tick(); }, 50);
       this.changed();
     }
