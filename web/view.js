@@ -372,17 +372,45 @@ function dayStrip(sel, dots, pick) {
 
 // ───────────────────────── 方向盘、按住说话 ─────────────────────────
 
-/** 上下左右四个键；能回中的，中间是「回中」 */
-function dpad(g, cls = "") {
-  const b = (x, y, cls, ic, t) => h("button", { type: "button", class: cls, "aria-label": t, title: t, onclick: () => g.tap(x, y) }, icon(ic));
-  const keys = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
-  return h("div", { class: "dpad " + cls, role: "group", "aria-label": "转镜头", onkeydown: e => {
-    if (keys[e.key]) { e.preventDefault(); if (!e.repeat) g.tap(...keys[e.key]); }
-  } }, b(0, 1, "up", "chevron-up", "往上"), b(-1, 0, "left", "chevron-left", "往左"), b(1, 0, "right", "chevron-right", "往右"), b(0, -1, "down", "chevron-down", "往下"),
-  g.dev.kind === "camera" && gimbal.offers(g.dev.name, "center") ? h("button", { type: "button", class: "mid", title: "转到正中间", onclick: () => g.center() }, "回中") : h("i", {}));
+/** 摇杆：推着就转，推得越多越快，松手就停。键盘按住方向键也行；读屏的人用里面看不见的四个键 */
+function stick(g, cls = "") {
+  const knob = h("i", { class: "knob" }), nudge = (t, x, y) => h("button", { type: "button", class: "sr", tabindex: "-1", onclick: () => g.nudge(x, y) }, t);
+  const el = h("div", { class: "stick " + cls, role: "group", tabindex: "0", "aria-label": "转镜头的摇杆", title: "推着就转，松手就停", oncontextmenu: e => e.preventDefault() },
+    ["up", "down", "left", "right"].map(d => h("span", { class: d }, icon("chevron-" + d))), knob,
+    nudge("往左", -1, 0), nudge("往右", 1, 0), nudge("往上", 0, 1), nudge("往下", 0, -1));
+  const show = (x, y) => {
+    knob.style.transform = x || y ? `translate(${(x * 64).toFixed(1)}%, ${(-y * 64).toFixed(1)}%)` : "";
+    const p = g.pushing && g.plan;
+    el.dataset.to = p ? [p.x < 0 && "left", p.x > 0 && "right", p.y > 0 && "up", p.y < 0 && "down"].filter(Boolean).join(" ") : "";
+    el.classList.toggle("on", !!p);
+  };
+  const push = (x, y) => { g.push(x, y, () => el.isConnected); show(x, y); };
+  const stop = () => { id = null; held.clear(); g.release(); show(0, 0); };
+  let id = null, from = null;
+  const move = e => {
+    const b = el.getBoundingClientRect(), r = b.width * 0.28;
+    let x = (e.clientX - from.x) / r, y = (from.y - e.clientY) / r;
+    const m = Math.hypot(x, y); if (m > 1) { x /= m; y /= m; }
+    push(x, y);
+  };
+  el.addEventListener("pointerdown", e => {
+    if (e.button || id !== null || g.doing) return;
+    id = e.pointerId; try { el.setPointerCapture(id); } catch { /* */ }
+    const b = el.getBoundingClientRect(), c = { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+    from = Math.hypot(e.clientX - c.x, e.clientY - c.y) < b.width * 0.24 ? { x: e.clientX, y: e.clientY } : c;   // 按在头上：从按的地方算；按在边上：直接往那边转
+    move(e);
+  });
+  el.addEventListener("pointermove", e => { if (e.pointerId === id) move(e); });
+  for (const t of ["pointerup", "pointercancel", "lostpointercapture"]) el.addEventListener(t, e => { if (e.pointerId === id) stop(); });
+  const keys = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }, held = new Set();
+  const keyed = () => { let x = 0, y = 0; for (const k of held) { x += keys[k][0]; y += keys[k][1]; } const m = Math.hypot(x, y); m ? push(x / m * 0.75, y / m * 0.75) : stop(); };
+  el.addEventListener("keydown", e => { if (keys[e.key]) { e.preventDefault(); if (!e.repeat && !g.doing) { held.add(e.key); keyed(); } } });
+  el.addEventListener("keyup", e => { if (held.delete(e.key)) keyed(); });
+  el.addEventListener("blur", () => { if (held.size) stop(); });
+  return el;
 }
-const STEPS = Object.entries(GIMBAL_STEPS).map(([k, v]) => [k, v[0]]);
-const stepSeg = (sc, cls) => sc.region(["prefs"], () => seg(STEPS, pref.get("gimbalStep", "small"), v => pref.set("gimbalStep", v), { name: "一下转多少", cls }));
+/** 「回中」：能回中的才有（门铃没有） */
+const midBtn = (g, cls = "") => g.dev.kind === "camera" && gimbal.offers(g.dev.name, "center") && h("button", { type: "button", class: "to-mid " + cls, title: "转到正中间", onclick: () => g.center() }, icon("locate-fixed"), h("span", {}, "回中"));
 
 /** 按住说话（前门门铃）。一个页面只建一个，重画时搬来搬去用同一个 */
 function talkButton(sc, d, cls = "") {

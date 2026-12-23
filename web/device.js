@@ -59,10 +59,10 @@ function acts(sc, vw) {
 function padPanel(sc, vw) {
   const { d } = vw, g = Gimbal.of(d);
   if (d.kind !== "camera") return null;
-  return sc.region(["prefs", "cam", "vw"], sub => !vw.past && gimbal.can(d.name) === true && pref.get("padOpen", false) && h("div", { class: "pad-box" }, dpad(g),
-    h("div", { class: "pad-side" }, h("span", {}, "一下转多少"), seg(STEPS, pref.get("gimbalStep", "small"), v => pref.set("gimbalStep", v), { name: "一下转多少", cls: "col" }), padNote(sub, g))));
+  return sc.region(["prefs", "cam", "vw"], sub => !vw.past && gimbal.can(d.name) === true && pref.get("padOpen", false) && h("div", { class: "pad-box" }, stick(g),
+    h("div", { class: "pad-side" }, h("span", {}, "推着就转"), h("small", { class: "muted" }, "推得越多越快，松手就停"), midBtn(g), padNote(sub, g))));
 }
-const padNote = (sc, g) => sc.region(["gimbal"], () => g.busy ? h("small", { class: "muted" }, "正在转…") : g.note && !/转好|好了|已/.test(g.note) && h("small", { class: "muted" }, firstLine(g.note)));
+const padNote = (sc, g) => sc.region(["gimbal"], () => !g.busy && g.note && !/转好|好了|已|转了/.test(g.note) && h("small", { class: "muted" }, firstLine(g.note)));
 
 /** 发一条指令，把结果拿出来看：照片、录音、位置、文字。只是做一下的（响铃、震动）说一声就行 */
 async function ask(sc, d, action, extra = {}, wait) {
@@ -144,7 +144,7 @@ function deskPage(sc, d, at) {
         vw.mode === "live" && [soundBtn(d, vw.p), iconBtn("expand", "全屏看", () => openLive(d), "gl")],
         !vw.past && iconBtn("sliders-horizontal", title + "的设置", () => go(href("d", n, "set")), "gl")];
     }, "dk-top"),
-    sc.region(["cam", "vw"], sub => !vw.past && d.kind === "camera" && gimbal.can(n) === true && [dpad(g, "dark"), stepSeg(sub)], "dk-pad"), bottom);
+    sc.region(["cam", "vw"], sub => !vw.past && d.kind === "camera" && gimbal.can(n) === true && [stick(g, "dark"), midBtn(g, "dark")], "dk-pad"), bottom);
   const others = devices.list.filter(x => x.name !== n);
   const main = h("div", { class: "dk-main" }, pic, vw.records && h("div", { class: "dk-rb" }, ribbon(vw, { hour: 62, bar: 42, at: 0.86 })),
     h("div", { class: "dk-rooms" }, others.map(x => roomCard(sc, x))));
@@ -219,7 +219,7 @@ function setPage(sc, name, parent = href("d", name)) {
   };
   const hd = async v => { const r = await cams.set(n, { hd: v }, "hd", { hd: v }); if (r && r.ok === true) showBlip(n, r); };
 
-  const around = () => "镜头会自己上下左右转一圈，大约 20 秒，这会儿先别按方向键。转完不会回到原来的位置，要用方向键" + (gimbal.offers(n, "center") ? "或者「回中」" : "") + "转回来。";
+  const around = () => "镜头会自己上下左右转一圈，大约 20 秒，这会儿先别动摇杆。转完不会回到原来的位置，要用摇杆" + (gimbal.offers(n, "center") ? "或者「回中」" : "") + "转回来。";
   const look = () => [
     has("brightness") && !door() && [bar("亮度", cams.brightKey(n)), bar("对比度", "contrast")],
     known("quality") && flag("更清楚（1080P）", "hd", { set: hd }),
@@ -236,10 +236,9 @@ function setPage(sc, name, parent = href("d", name)) {
           rowGo("看哪些地方", c.state.zones ? (c.state.zones.length ? `${c.state.zones.length} 个框` : "整个画面") : "", () => go(href("d", n, "zones")), c.busy.has("zones")),
           flag("镜头跟着人转", "track"), flag("跟完转回原位", "guard")], "关掉「有人来就录」以后，有人来不会录；按门铃不受影响。门铃睡着时改的，下次醒来自动生效。「跟完转回原位」要等人走开大约 10 秒。"),
         door() && section("声音", [bar("门铃音量", "ring_volume"), bar("门口收音", "mic_gain", { max: 200, unit: "%", fallback: 100 })], "门口收音：听门口的声音时放大还是调小，100% 是原样，马上生效。"),
-        gimbal.can(n) === true && section("转镜头", [h("div", { class: "line" }, h("span", { class: "grow" }, "一下转多少"), stepSeg(sc)),
-          gimbal.offers(n, "selfcheck") && sc.region(["gimbal"], () => rowGo("检查镜头转动", "", async () => {
+        gimbal.offers(n, "selfcheck") && section("转镜头", [sc.region(["gimbal"], () => rowGo("检查镜头转动", "", async () => {
             if (await confirmBox("检查镜头转动？", around(), "开始", false)) { const r = await g.run("selfcheck", 60); if (isOK(r)) toast(firstLine(r.text) || "转好了"); }
-          }, g.busy))], gimbal.offers(n, "selfcheck") ? "检查的时候，" + around() : "")];
+          }, g.busy))], "检查的时候，" + around())];
     }),
     d.kind === "android" && section("有人来", rowGo("有人来就录、提醒", "", () => go(href("d", n, "monitor")))),
     (d.kind === "android" || d.kind === "iphone") && sc.region(["pending", "prefs"], () => phoneTools(sc, d)),
@@ -268,12 +267,12 @@ function setPage(sc, name, parent = href("d", name)) {
 function gimbalSheet(d) {
   const g = Gimbal.of(d);
   sheet("转镜头", sc => [
-    h("div", { class: "gimbal" }, dpad(g), h("div", { class: "gimbal-side" }, h("small", { class: "muted" }, "点一下转多少"), stepSeg(sc, "col"))),
+    h("div", { class: "gimbal" }, stick(g)),
     sc.region(["gimbal"], () => [
       h("div", { class: "row" }, [["回中", "center"], ["连接", "connect"], ["看状态", "status"]].map(([t, a]) => btn(t, () => g.run(a), "", { disabled: g.doing > 0 })),
         btn("停", () => g.run("stop"), "danger")),
       g.busy ? h("p", { class: "note" }, spin(), " 等它回话…") : g.note && h("p", { class: "note pre" }, g.note)]),
-    h("p", { class: "foot" }, "用的是大疆手持云台：那台 iPhone 要开着小橘遥控、连着云台。转不动先点「连接」。"),
+    h("p", { class: "foot" }, "推着就转，松手就停。用的是大疆手持云台：那台 iPhone 要开着小橘遥控、连着云台。转不动先点「连接」。"),
   ]);
 }
 
@@ -319,7 +318,7 @@ function livePage(sc, name) {
   pic.addEventListener("wheel", e => { e.preventDefault(); scaleTo(z.k * Math.exp(-e.deltaY / 300)); }, { passive: false });
   // 4 秒不碰，按钮自己收起来
   let t = 0;
-  const wake = () => { box.classList.remove("idle"); clearTimeout(t); t = setTimeout(() => { if (p.hasFrame && !$("dialog[open]")) box.classList.add("idle"); }, 4000); };
+  const wake = () => { box.classList.remove("idle"); clearTimeout(t); t = setTimeout(() => { if (Gimbal.of(d).pushing) wake(); else if (p.hasFrame && !$("dialog[open]")) box.classList.add("idle"); }, 4000); };
   sc.leave(() => clearTimeout(t));
   box.addEventListener("pointerdown", e => { if (!pic.contains(e.target)) wake(); });
   const key = e => { if (e.key === "Escape" && !$("dialog[open]")) back(); else wake(); };
@@ -353,7 +352,7 @@ function livePage(sc, name) {
       ["网速", p.kbps >= 1000 ? `${(p.kbps / 1000).toFixed(1)} Mbps` : `${p.kbps} kbps`], ["缓冲", p.withAudio ? `${p.delay} 毫秒` : p.silent ? "没有声音" : "没开声音"],
       ["看了", p.hasFrame ? clock(Date.now() - p.startedAt) : "—"],
     ].map(([a, b]) => h("div", {}, h("span", {}, a), h("b", {}, b))))),
-    sc.region(["cam"], () => cam && gimbal.can(name) === true && dpad(Gimbal.of(d), "dark"), "lf-pad"),
+    sc.region(["cam"], () => cam && gimbal.can(name) === true && [stick(Gimbal.of(d), "dark"), midBtn(Gimbal.of(d), "dark")], "lf-pad"),
     h("div", { class: "lf-bar" }, say, sc.region(topics, () => {   // 说话的按钮不跟着重画：正按着的时候不能动它
       const on = !!devices.st(name).torch, [t, ic] = lamp(d), sayable = feat(name, "talk");
       say.hidden = !sayable;
