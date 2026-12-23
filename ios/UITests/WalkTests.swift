@@ -24,6 +24,17 @@ final class WalkTests: XCTestCase {
         XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 10), .completed, "没消失：\(what)", file: file, line: line)
     }
 
+    /// 等它停稳：读到设置以后各行高低会变，没停就点会点空
+    private func still(_ e: XCUIElement) {
+        var last = CGRect.null
+        for _ in 0..<20 {
+            let f = e.frame
+            if f == last { return }
+            last = f
+            Thread.sleep(forTimeInterval: 0.4)
+        }
+    }
+
     private func at(_ x: CGFloat, _ y: CGFloat) -> XCUICoordinate {
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
     }
@@ -106,10 +117,11 @@ final class WalkTests: XCTestCase {
         open("-screen", "set")
         let s = app.switches.containing(NSPredicate(format: "label CONTAINS '有人来就录'")).firstMatch
         see(s, "有人来就录", 60)
+        still(s)
         let was = s.value as? String
         s.switches.firstMatch.exists ? s.switches.firstMatch.tap() : s.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
         let x = expectation(for: NSPredicate(format: "value != %@", was ?? ""), evaluatedWith: s)
-        XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 8), .completed, "开关没变")
+        XCTAssertEqual(XCTWaiter().wait(for: [x], timeout: 8), .completed, "开关没变：\(was ?? "?") → \(s.value as? String ?? "?")，位置 \(s.frame)\n\(app.debugDescription.prefix(6000))")
         app.buttons.containing(NSPredicate(format: "label CONTAINS '看哪些地方'")).firstMatch.tap()
         see(app.navigationBars["看哪些地方"], "看哪些地方")
         app.buttons["保存"].tap()

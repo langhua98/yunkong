@@ -112,9 +112,15 @@ jobs:
       - name: Click through the app
         working-directory: ios
         run: |
-          set -o pipefail
+          # 全部日志存文件，这里只打要紧的：一下子打几百行，后面的会被截掉
+          code=0
           xcodebuild -project Yunkong.xcodeproj -scheme Yunkong -destination "id=$SIM" -derivedDataPath build \
-            -resultBundlePath walk.xcresult test-without-building 2>&1 | grep -vE '^\s+t = |^$' | tail -150
+            -resultBundlePath walk.xcresult test-without-building > walk.log 2>&1 || code=$?
+          grep -E "^Test Case .* (passed|failed)|error: |Executed |^\*\* TEST" walk.log | cut -c1-400 || true
+          # 没过的那条，当时页面上有什么
+          [ "$code" = 0 ] || grep -A 45 "error: " walk.log | cut -c1-220 | head -110 || true
+          sleep 3
+          exit $code
       - name: Take screenshots
         if: ${{ !cancelled() }}
         working-directory: ios
@@ -125,4 +131,5 @@ jobs:
           name: screens
           path: |
             ios/shots
+            ios/walk.log
             ios/walk.xcresult
