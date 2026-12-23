@@ -112,6 +112,15 @@ final class WalkTests: XCTestCase {
         gone(any("event-door-1024"), "删掉的那张卡片")
     }
 
+    /// 只有实时画面的摄像头：没有录像、夜视、转镜头，不摆没用的按钮
+    func testOnlyLive() {
+        open("-screen", "only")
+        see(app.staticTexts["这台只有实时画面，没有录像"], "说一声没有录像", 60)
+        see(app.buttons["截图"].firstMatch, "截图")
+        for t in ["夜视", "转镜头", "按住说话"] { XCTAssertFalse(app.buttons[t].exists, "不该有：\(t)") }
+        XCTAssertFalse(any("timeline").exists, "不该有时间条")
+    }
+
     /// 这台的设置：开关、滑块、看哪些地方
     func testDeviceSettings() {
         open("-screen", "set")

@@ -74,6 +74,8 @@ async function toggleTorch(d) {
   showBlip(d.name, r);
 }
 const lamp = d => d.kind !== "camera" ? ["手电", "flashlight"] : isDoor(d) ? ["补光灯", "lightbulb"] : ["夜视", "moon-star"];
+/** 有没有灯可以开。摄像头没说自己有哪些功能的，当它有 */
+const hasLamp = d => d.kind !== "camera" || cams.has(d.name, "torch");
 
 // ───────────────────────── 看一台：实时，或者以前的某一段 ─────────────────────────
 
@@ -86,13 +88,13 @@ class Viewer {
     this.mode = "live"; this.e = this.seg = this.got = this.play = null; this.head = 0; this.fail = this.note = "";
     this.playing = false; this.held = ""; this.day = today(); this.recs = {}; this.asking = {};
     this.box = h("div", { class: "clip-v" });   // 放录像的那层，不跟着重画
-    this.records = d.kind === "camera" || d.kind === "android";
     sc.leave(() => { this.halt(); clearTimeout(this.idle); this.hold(""); });
     // 上次的画面太旧（或者还没有）：出画面以后留一张，背景、首页小图都用它
     let kept = Date.now() - (devices.st(d.name).snapAt || 0) < 600000;
     sc.on(["live:" + d.name], () => { if (!kept && this.p.hasFrame) { kept = true; this.p.shot(960, 0.8).then(b => b && devices.snapshot(d.name, b)); } });
   }
   changed() { bus.emit("vw"); }
+  get records() { return hasRecords(this.d); }
   get past() { return this.mode !== "live" || this.day !== today(); }
 
   /** 占着直播：full 有声音、清楚；tile 不出声；空 = 放手 */

@@ -40,12 +40,14 @@ struct DevicePage: View {
                         ScrollView {
                             VStack(spacing: 0) {
                                 if padShown { PadPanel(device: device, jog: jog).padding(.top, 6).transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .top))) }
-                                if device.records { DayList(vw: vw) } else { PhoneTools(device: device, asker: asker, onSheet: true) }
+                                if device.records { DayList(vw: vw) }
+                                else if device.kind == .camera { OnlyLive() }
+                                else { PhoneTools(device: device, asker: asker, onSheet: true) }
                             }
                             .padding(.horizontal, 20).padding(.bottom, 24)
                         }
                         .scrollIndicators(.hidden)
-                        .refreshable { if device.records { await vw.m.fresh(0) } }
+                        .refreshable { if device.kind.keeps { await vw.m.fresh(0) } }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background { Lip(device: device, vw: vw) }
@@ -100,6 +102,14 @@ struct DevicePage: View {
         guard !full else { return }
         if vw.player != nil { Orientation.set(.allButUpsideDown) }
         else { Orientation.set(.portrait, rotate: Orientation.isLandscape ? .portrait : nil) }
+    }
+}
+
+/// 只有实时画面的摄像头：下面没有录像可列，说一声
+private struct OnlyLive: View {
+    var body: some View {
+        Text("这台只有实时画面，没有录像").foregroundStyle(Theme.muted)
+            .frame(maxWidth: .infinity).padding(.top, 28)
     }
 }
 
@@ -258,9 +268,11 @@ private struct ActRow: View {
                 if cam { withAnimation(.snappy) { padOpen.toggle() } } else { gimbal = true }
             }
         }
-        let lit = devices.status[d.name]?.torch == true
-        RoundButton(symbol: lit ? d.lamp.on : d.lamp.off, label: d.lamp.name, on: lit, busy: control.isPending("torch", on: d.name)) {
-            Task { await cams.toggleTorch(d) }
+        if d.hasLamp {
+            let lit = devices.status[d.name]?.torch == true
+            RoundButton(symbol: lit ? d.lamp.on : d.lamp.off, label: d.lamp.name, on: lit, busy: control.isPending("torch", on: d.name)) {
+                Task { await cams.toggleTorch(d) }
+            }
         }
         if cam && cams.of(d.name).says("talk") {
             RoundButton(symbol: "camera.fill", label: "截图") { LiveHub.shared.capture(d) }

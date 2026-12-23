@@ -103,6 +103,20 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(Format.howLong(300), "")
     }
 
+    /// 只有实时画面的摄像头：没有录像、没有灯；没说自己有什么的（原来的监控）当它都有
+    func testOnlyLive() {
+        XCTAssertTrue(RemoteControl.lacks(["ok": false, "text": "这台不支持云台"]))
+        XCTAssertTrue(RemoteControl.lacks(["ok": false, "text": "不认识的指令，能用的：video、info"]))
+        XCTAssertFalse(RemoteControl.lacks(["ok": false, "text": "云台转动还在接入中"]))   // 以后会有的，不记成没有
+        XCTAssertFalse(RemoteControl.lacks(["ok": true, "text": "不支持的参数没用上"]))
+        let d = UserDefaults.standard, bare = Device(name: "测试只有画面", kind: .camera), old = Device(name: "测试老监控", kind: .camera)
+        defer { for k in ["cam.features.测试只有画面", "cam.norecord.测试只有画面"] { d.removeObject(forKey: k) } }
+        d.set(["info"], forKey: "cam.features.测试只有画面"); d.set(true, forKey: "cam.norecord.测试只有画面")
+        XCTAssertFalse(bare.records); XCTAssertFalse(bare.hasLamp)
+        XCTAssertTrue(old.records); XCTAssertTrue(old.hasLamp)
+        XCTAssertTrue(Device(name: "A", kind: .android).records); XCTAssertFalse(Device(name: "V", kind: .iphone).records)
+    }
+
     func testGimbalStep() {
         let door = GimbalJog.args(Device(name: "前门", kind: .camera), x: -1, y: 0, step: .small)
         XCTAssertEqual(door["action"] as? String, "turn"); XCTAssertEqual(door["yaw"] as? Double, -5)

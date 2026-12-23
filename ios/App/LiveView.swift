@@ -170,9 +170,11 @@ struct LiveView: View {
     private func keys(wide: Bool) -> some View {
         let lit = devices.status[device.name]?.torch == true
         return HStack(alignment: .top, spacing: wide ? 18 : 0) {
-            LiveKey(symbol: lit ? device.lamp.on : device.lamp.off, text: device.lamp.name, lit: lit,
-                    busy: control.isPending("torch", on: device.name)) { torch() }
-                .disabled(!cam && lens == "front").opacity(!cam && lens == "front" ? 0.4 : 1)
+            if device.hasLamp {
+                LiveKey(symbol: lit ? device.lamp.on : device.lamp.off, text: device.lamp.name, lit: lit,
+                        busy: control.isPending("torch", on: device.name)) { torch() }
+                    .disabled(!cam && lens == "front").opacity(!cam && lens == "front" ? 0.4 : 1)
+            } else if !wide { Color.clear.frame(width: 76, height: 1) }
             if !wide { Spacer(minLength: 0) }
             if talks { LiveTalk(device: device) } else { LiveKey(symbol: "camera.fill", text: "截图", big: true) { shot() } }
             if !wide { Spacer(minLength: 0) }

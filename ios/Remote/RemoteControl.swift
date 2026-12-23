@@ -213,10 +213,17 @@ final class RemoteControl: ObservableObject {
         // 被控端说做不了（口令不对、不支持）时回执里 ok 是 false；没有这个字段的当成功
         let ok = (receipt["ok"] as? Bool) ?? true
         DeviceStore.shared.heard(from: target, action: action, text: text, image: image)
-        if action == "cam_get" && ok { return }   // 打开设备页自动读设置，成功了不记事件，免得刷屏
+        // 打开设备页自动问的（读设置、能不能转镜头）不记事件，免得刷屏；读设置没成功的还是记一笔
+        if action == "cam_get" && (ok || Self.lacks(receipt)) || action == "gimbal" && quiet { return }
         EventStore.shared.add(target: target, action: action, text: text, outcome: ok ? .ok : .failed, image: image, sound: sound)
         // 对讲接不通自己会说（App/Talk.swift）
         if !ok && !quiet && action != "talk" { Toast.shared.show("\(label(action))：\(Self.firstLine(receipt["text"] as? String ?? "没成功"))") }
+    }
+
+    /// 对方说没有这个功能（「不支持」，或者列出它「能用的」那些）。只是没成功、没回话的不算
+    nonisolated static func lacks(_ r: [String: Any]) -> Bool {
+        guard (r["ok"] as? Bool) == false, let t = r["text"] as? String else { return false }
+        return t.contains("不支持") || t.contains("能用的")
     }
 
     nonisolated static func firstLine(_ s: String) -> String { s.split(separator: "\n").first.map(String.init) ?? s }

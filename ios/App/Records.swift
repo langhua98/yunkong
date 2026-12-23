@@ -150,8 +150,10 @@ extension Device {
     var isDoor: Bool {
         kind == .camera && (CamSettings.isBell(name) || (name + alias).contains("门铃") || (name + alias).contains("前门"))
     }
-    /// 会记下有人来、有动静的：监控、门铃（家里电脑记）、安卓（手机自己记）
-    var records: Bool { kind == .camera || kind == .android }
+    /// 会记下有人来、有动静的：监控、门铃（家里电脑记）、安卓（手机自己记）。只有实时画面的摄像头不算
+    var records: Bool { kind == .android || (kind == .camera && !RemoteMonitor.hasNone(name)) }
+    /// 有没有灯可以开。摄像头没说自己有哪些功能的，当它有
+    @MainActor var hasLamp: Bool { kind != .camera || CamStore.shared.of(name).has("torch") }
     /// 灯叫什么
     var lamp: (name: String, off: String, on: String) {
         if kind != .camera { return ("手电", "flashlight.off.fill", "flashlight.on.fill") }
