@@ -212,42 +212,65 @@ struct Stick: View {
     /// 头能推多远
     private var reach: CGFloat { size * 0.28 }
 
+    // 分成几块写：一整句太长，编译器算不过来
     var body: some View {
+        pad
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(Text("转镜头的摇杆"))
+            .accessibilityValue(Text(jog.said))
+            .accessibilityHint(Text("推着就转，松手就停。用操作一小步一小步转"))
+            .accessibilityAction(named: Text("往左")) { jog.nudge(-1, 0, on: device) }
+            .accessibilityAction(named: Text("往右")) { jog.nudge(1, 0, on: device) }
+            .accessibilityAction(named: Text("往上")) { jog.nudge(0, 1, on: device) }
+            .accessibilityAction(named: Text("往下")) { jog.nudge(0, -1, on: device) }
+    }
+
+    private var pad: some View {
+        face
+            .opacity(blocked ? 0.45 : 1)
+            .overlay { TouchPad(on: touch).allowsHitTesting(!blocked) }
+            .onChange(of: phase) { if phase != .active { letGo() } }
+            .onDisappear { letGo() }
+    }
+
+    private var face: some View {
         ZStack {
-            if dark { Color.clear.glass(Circle()) } else {
-                Circle().fill(Theme.disc).shadow(color: Color(dark: 0x000000, light: 0x0a3282).opacity(0.18), radius: 11, y: 8)
-            }
+            plate
             arrow("chevron.up", 0, 1)
             arrow("chevron.down", 0, -1)
             arrow("chevron.left", -1, 0)
             arrow("chevron.right", 1, 0)
-            Circle()
-                .fill(dark ? AnyShapeStyle(Color.white) : AnyShapeStyle(LinearGradient(colors: [Color(red: 0.29, green: 0.58, blue: 1), Theme.fill], startPoint: .top, endPoint: .bottom)))
-                .shadow(color: .black.opacity(0.28), radius: 7, y: 5)
-                .frame(width: size * 0.44, height: size * 0.44)
-                .offset(knob)
+            head
         }
         .frame(width: size, height: size)
-        .opacity(blocked ? 0.45 : 1)
-        .overlay { TouchPad(on: touch).allowsHitTesting(!blocked) }
-        .onChange(of: phase) { if phase != .active { letGo() } }
-        .onDisappear { letGo() }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("转镜头的摇杆")
-        .accessibilityValue(jog.said)
-        .accessibilityHint("推着就转，松手就停。用操作一小步一小步转")
-        .accessibilityAction(named: "往左") { jog.nudge(-1, 0, on: device) }
-        .accessibilityAction(named: "往右") { jog.nudge(1, 0, on: device) }
-        .accessibilityAction(named: "往上") { jog.nudge(0, 1, on: device) }
-        .accessibilityAction(named: "往下") { jog.nudge(0, -1, on: device) }
+    }
+
+    @ViewBuilder private var plate: some View {
+        if dark {
+            Color.clear.glass(Circle())
+        } else {
+            let shade: Color = Color(dark: 0x000000, light: 0x0a3282).opacity(0.18)
+            Circle().fill(Theme.disc).shadow(color: shade, radius: 11, y: 8)
+        }
+    }
+
+    private var head: some View {
+        let blue = LinearGradient(colors: [Color(red: 0.29, green: 0.58, blue: 1), Theme.fill], startPoint: .top, endPoint: .bottom)
+        let paint: AnyShapeStyle = dark ? AnyShapeStyle(Color.white) : AnyShapeStyle(blue)
+        let wide: CGFloat = size * 0.44
+        return Circle().fill(paint)
+            .shadow(color: Color.black.opacity(0.28), radius: 7, y: 5)
+            .frame(width: wide, height: wide)
+            .offset(knob)
     }
 
     private func arrow(_ symbol: String, _ x: Double, _ y: Double) -> some View {
-        let lit = jog.pushing && (x != 0 ? jog.plan.x * x > 0 : jog.plan.y * y > 0)
+        let way: Double = x != 0 ? jog.plan.x * x : jog.plan.y * y
+        let lit = jog.pushing && way > 0, far: CGFloat = size * 0.39
         return Image(systemName: symbol).font(.system(size: size * 0.095, weight: .bold))
             .foregroundStyle(dark ? Color.white : Theme.accent)
             .opacity(lit ? 1 : 0.45)
-            .offset(x: x * size * 0.39, y: -y * size * 0.39)
+            .offset(x: CGFloat(x) * far, y: -CGFloat(y) * far)
     }
 
     private func touch(_ p: CGPoint?) {
