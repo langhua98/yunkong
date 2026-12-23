@@ -928,8 +928,6 @@ function what(e, d) {
   return e.labels && !/动静|感应/.test(e.labels) ? "看见" + e.labels : "有动静";
 }
 const howLong = ms => { const s = Math.round(ms / 1000); return s < 1 ? "" : s < 60 ? `${s} 秒` : `${Math.floor(s / 60)} 分${s % 60 ? ` ${s % 60} 秒` : ""}`; };
-/** 电脑版首页放大看的那台：排最前面、能看画面的 */
-const starDevice = () => devices.list.find(d => d.kind !== "computer") || null;
 
 function mimeOf(name) {
   const ext = name.toLowerCase().split(".").pop();

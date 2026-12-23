@@ -63,10 +63,8 @@ const refreshBtn = cls => {
 /** 每台一个小窗，直接播；点进去才是控制。下面是今天谁来过 */
 function homePage(sc) {
   if (cfg.token) devices.discover();
-  const mode = () => !cfg.token ? "token" : !devices.list.length ? "none" : desk.matches && starDevice() ? "desk" : "wins";
-  const was = mode(), first = () => (starDevice() || {}).name, top = first();
-  sc.on(["devices"], () => { if (mode() !== was || was === "desk" && first() !== top) route(); });
-  if (was === "desk") return deskPage(sc, starDevice(), { home: true });
+  const mode = () => !cfg.token ? "token" : !devices.list.length ? "none" : "wins", was = mode();
+  sc.on(["devices"], () => { if (mode() !== was) route(); });
   const actions = [refreshBtn("round"), iconBtn("plus", "添加设备", () => deviceEditor(), "round")];
   if (was !== "wins") {
     const none = was === "token" ? ["cloud-off", "还没连上小橘云盘", "填好云盘令牌，家里在用的设备会自己出现。", "去填令牌", () => go("#/settings")]
