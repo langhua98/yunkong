@@ -31,8 +31,14 @@ final class WalkTests: XCTestCase {
         b.tap()
         let ask = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons
             .matching(NSPredicate(format: "label IN %@", ["允许", "好", "Allow", "OK", "Allow Access"])).firstMatch
-        if ask.waitForExistence(timeout: 8) { ask.tap() }
-        see(app.staticTexts["存到相册了"], "真的存进相册")
+        // 模拟器忙的时候，这个框要几十秒才弹出来：等到它出来，或者已经存好了（以前允许过的不再问）
+        let done = app.staticTexts["存到相册了"], end = Date().addingTimeInterval(120)
+        while Date() < end {
+            if ask.exists { ask.tap(); break }
+            if done.exists { return }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        see(done, "真的存进相册", 40)
     }
 
     /// 推着摇杆不放 secs 秒：右、上为正
