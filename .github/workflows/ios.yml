@@ -112,6 +112,10 @@ jobs:
       - name: Click through the app
         working-directory: ios
         run: |
+          # 先允许往相册里加：问的那个框是系统弹的，模拟器忙的时候要几十秒到五分钟才出来，等不到
+          xcrun simctl bootstatus "$SIM" -b
+          xcrun simctl install "$SIM" build/Build/Products/Debug-iphonesimulator/Yunkong.app
+          xcrun simctl privacy "$SIM" grant photos-add com.langhua98.xiaoju.yunkong
           # 全部日志存文件，这里只打要紧的：一下子打几百行，后面的会被截掉
           code=0
           xcodebuild -project Yunkong.xcodeproj -scheme Yunkong -destination "id=$SIM" -derivedDataPath build \
