@@ -31,7 +31,7 @@ enum Demo {
         case "device", "pad", "live", "tall": [.device("前门")]
         case "past": [.device("前门", at: "door-1024")]
         case "phone", "om": [.device("Vania")]
-        case "only": [.device("云台监控")]
+        case "only", "rec": [.device("云台监控")]
         case "liveset": [.device("A")]
         case "set": [.device("前门"), .deviceSet("前门")]
         case "recset": [.device("监控"), .deviceSet("监控")]
@@ -70,7 +70,7 @@ enum Demo {
         for k in ["cam.features.前门", "cam.bell.前门", "gimbal.supported.前门", "cam.features.监控", "cam.bell.监控",
                   "gimbal.supported.监控", "liveStats", "actSecs"] { d.removeObject(forKey: k) }
         d.set(["info", "torch", "flip"], forKey: "cam.features.云台监控")
-        d.set(true, forKey: "cam.norecord.云台监控")
+        d.set(screen != "rec", forKey: "cam.norecord.云台监控")
         d.set(true, forKey: "cam.silent.云台监控")
         d.set(true, forKey: "gimbal.supported.云台监控")
         d.set(["torch", "flip", "quality", "talk", "settings", "gimbal", "info", "record"], forKey: "cam.features.前门")
@@ -105,6 +105,8 @@ enum Demo {
         return w.status == .completed ? to : nil
     }
 
+    private static var recOff = true
+
     /// 假的回话
     static func reply(_ action: String, _ dev: String, _ x: [String: Any]) -> [String: Any] {
         switch action {
@@ -115,10 +117,21 @@ enum Demo {
                                               "ring_volume": 80, "mic_gain": 120, "color_night": false, "track": true, "guard": true,
                                               "zones": [["x1": 20, "y1": 30, "x2": 82, "y2": 96]]] as [String: Any]]
             }
-            if dev == "云台监控" { return ["ok": true, "state": ["features": ["info", "torch", "flip"], "night": false, "flip": false] as [String: Any]] }
+            let has: [String] = screen == "rec" ? ["info", "torch", "flip", "record"] : ["info", "torch", "flip"]
+            if dev == "云台监控" { return ["ok": true, "state": ["features": has, "night": false, "flip": false] as [String: Any]] }
             return ["ok": true, "state": ["brightness": 50, "contrast": 55, "led": false, "night": false] as [String: Any]]
         case "gimbal": return ["ok": ["前门", "云台监控", "Vania"].contains(dev), "text": "转好了"]
         case "info": return ["ok": true, "text": "电量：64%（在充电）"]
+        case "rec_get", "rec_set":   // 云台监控的录像本来关着，App 自己打开
+            if action == "rec_set" { recOff = false }
+            let on = dev != "云台监控" || !recOff
+            var s: [String: Any] = ["continuous": on, "motion": on, "sens": 50, "pre": 5, "post": 15]
+            var st: [String: Any] = ["recording": on, "allday_on": on]
+            if dev != "云台监控" {
+                s["night"] = true
+                st.merge(["today_minutes": 584, "today_events": 12, "pending": 1, "pending_mb": 3.4, "ir_note": "白天（16:44 天黑后自动开夜视）"]) { $1 }
+            }
+            return ["ok": true, "text": "", "settings": s, "status": st]
         default: return ["ok": true, "text": "好了"]
         }
     }
@@ -130,7 +143,7 @@ enum Demo {
         Device(name: "前门", kind: .camera),
         Device(name: "监控", alias: "阳台", kind: .camera),
         Device(name: "A", alias: "客厅", kind: .android),
-    ] + (["", "home"].contains(screen) ? [] : [screen == "only" ? Device(name: "云台监控", kind: .camera) : Device(name: "Vania", alias: "书房", kind: .iphone)])
+    ] + (["", "home"].contains(screen) ? [] : [["only", "rec"].contains(screen) ? Device(name: "云台监控", kind: .camera) : Device(name: "Vania", alias: "书房", kind: .iphone)])
 
     static var status: [String: DeviceStatus] {
         let n = now
@@ -216,7 +229,7 @@ enum Demo {
     /// 全天录像：10 分钟一段，中间断过一阵；今天的最后一段正在录
     static func recDay(_ day: String, _ device: String) -> RecDay {
         let start = RecDay.start(day), end = min(now, start.addingTimeInterval(86_400))
-        guard start < now, start > now.addingTimeInterval(-10 * 86_400) else { return RecDay() }
+        guard device != "云台监控", start < now, start > now.addingTimeInterval(-10 * 86_400) else { return RecDay() }
         var segs: [RecPiece] = [], t = start.addingTimeInterval(6 * 3600)
         while t < end {
             let h = t.timeIntervalSince(start) / 3600

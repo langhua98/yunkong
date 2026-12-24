@@ -95,6 +95,7 @@ final class CamStore: ObservableObject {
                 if let v = st["night"] as? Bool { DeviceStore.shared.setTorch(v, for: n) }
             }
         }
+        if of(n).features?.contains("record") ?? d.records { Task { await RecKeeper.shared.keep(n) } }   // 录像关着的替他打开
         await probe(n)
     }
 

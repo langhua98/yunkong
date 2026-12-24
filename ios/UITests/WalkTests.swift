@@ -159,6 +159,23 @@ final class WalkTests: XCTestCase {
         see(app.buttons["开始"], "自检前先问一声")
     }
 
+    /// 录像一直开着：原来关着的自己打开，录像设置里没有开关
+    func testAlwaysRecording() {
+        open("-screen", "rec")
+        see(app.staticTexts["录像刚打开，有人来过会列在这里"], "录像自己打开了", 60)
+        see(any("timeline"), "时间条")
+        app.navigationBars.buttons["设置"].firstMatch.tap()
+        see(app.navigationBars["云台监控的设置"], "它的设置")
+        let row = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '录像'")).firstMatch
+        for _ in 0..<5 where !row.isHittable { app.swipeUp() }
+        row.tap()
+        see(app.navigationBars["录像设置"], "录像设置")
+        see(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS '全天录像' AND label CONTAINS '正在录'")).firstMatch, "全天录像正在录")
+        for t in ["录像", "有动静", "夜视"] {
+            XCTAssertFalse(app.switches.containing(NSPredicate(format: "label CONTAINS %@", t)).firstMatch.exists, "不该有开关：\(t)")
+        }
+    }
+
     /// 这台的设置：开关、滑块、看哪些地方
     func testDeviceSettings() {
         open("-screen", "set")
