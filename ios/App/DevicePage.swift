@@ -418,6 +418,7 @@ struct PhoneTools: View {
 private struct DayList: View {
     @ObservedObject var vw: Viewer
     @ObservedObject private var hub = RecordHub.shared
+    @ObservedObject private var keeper = RecKeeper.shared
     @State private var picking = false
     @State private var most = 8
     @State private var opened: Set<String> = []
@@ -439,7 +440,11 @@ private struct DayList: View {
                     .accessibilityIdentifier("other-days")
             }
             if picking { DayStrip(day: vw.day, dots: vw.dots) { vw.open(day: $0) }.padding(.horizontal, -6).padding(.bottom, 8) }
-            if now.isEmpty { nothing } else { group(vw.day, now) }
+            if let bad {
+                Text(bad).foregroundStyle(Theme.muted).padding(.vertical, 12)
+                if case .off = keeping { SoftButton(text: "再试一次", block: true) { Task { await keeper.keep(vw.device.name, maxAge: 0) } } }
+            }
+            if !now.isEmpty { group(vw.day, now) } else if bad == nil { nothing }
             if !before.isEmpty {
                 DayHead(title: "昨天") {}.padding(.top, 10)
                 group(yesterday, before)
@@ -451,14 +456,35 @@ private struct DayList: View {
         .onChange(of: vw.day) { most = 8 }
     }
 
+    /// 今天的录像开着没有（只看监控、门铃；手机自己管自己的）
+    private var keeping: RecKeeper.State {
+        vw.device.kind == .camera && vw.day == RecDay.today ? keeper.of(vw.device.name) : .unknown
+    }
+
+    /// 录像没开、停了就照实说，不说成「没人来过」。门铃停的是全天录像，有人来还是会录
+    private var bad: String? {
+        switch keeping {
+        case .off(let why): "录像没打开：" + why
+        case .stopped(let why): vw.device.isDoor ? nil : "现在没在录：" + why
+        default: nil
+        }
+    }
+
     @ViewBuilder private var nothing: some View {
-        let m = vw.m, busy = m.busy || vw.loadingDay
+        let busy = vw.m.busy || vw.loadingDay || keeping == .opening
         HStack(spacing: 8) {
             if busy { ProgressView() }
-            Text(busy ? "正在看有没有人来过…" : m.failed && m.events.isEmpty ? (m.note.isEmpty ? "没问到，等一会儿再看" : m.note)
-                 : vw.day == RecDay.today ? "今天还没人来过" : "这天没人来过，也没动静").foregroundStyle(Theme.muted)
+            Text(empty(busy)).foregroundStyle(Theme.muted)
         }
         .padding(.vertical, 12)
+    }
+
+    private func empty(_ busy: Bool) -> String {
+        if keeping == .opening { return "正在打开录像…" }
+        if keeping == .fresh { return "录像刚打开，有人来过会列在这里" }
+        if busy { return "正在看有没有人来过…" }
+        if vw.m.failed && vw.m.events.isEmpty { return vw.m.note.isEmpty ? "没问到，等一会儿再看" : vw.m.note }
+        return vw.day == RecDay.today ? "今天还没人来过" : "这天没人来过，也没动静"
     }
 
     /// 一天的：认得出的在上面，别的动静收起来，点一下才列

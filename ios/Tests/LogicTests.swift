@@ -200,4 +200,15 @@ final class LogicTests: XCTestCase {
         XCTAssertEqual(StickPlan.Move.yaw(-5).args["action"] as? String, "turn")
         XCTAssertTrue(RemoteControl.superseded("gimbal", ["ok": false, "text": "有新的指令，这下没转"]))
     }
+
+    /// 录像一直开着：哪几个开关关着；在录还是停了
+    func testKeepRecording() {
+        XCTAssertEqual(RecKeeper.off(["continuous": false, "motion": false]), ["continuous", "motion"])
+        XCTAssertEqual(RecKeeper.off(["continuous": true, "motion": false]), ["motion"])
+        XCTAssertEqual(RecKeeper.off(["continuous": true]), [])   // 没说的不算关着
+        XCTAssertEqual(RecKeeper.state(["recording": true]), .on)
+        XCTAssertEqual(RecKeeper.state(["recording": false]), .on)
+        XCTAssertEqual(RecKeeper.state(["recording": false, "why_not": "相机连不上"]), .stopped("相机连不上"))
+        XCTAssertEqual(RecKeeper.state(["recording": true, "why_not": "相机连不上"]), .on)
+    }
 }

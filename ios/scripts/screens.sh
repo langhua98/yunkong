@@ -34,7 +34,7 @@ shot() {   # 编号 文件名 页 [-night]
 xcrun simctl install "$sim" "$app"
 ready "$sim" "15:26"
 xcrun simctl ui "$sim" appearance light
-for s in home home4 only device past pad live tall liveset phone om set zones recset monitor feed events detail settings add; do shot "$sim" "light-$s" "$s"; done
+for s in home home4 only device past pad live tall liveset phone om set zones recset rec monitor feed events detail settings add; do shot "$sim" "light-$s" "$s"; done
 ready "$sim" "21:40"
 xcrun simctl ui "$sim" appearance dark
 for s in home device past pad live tall set feed settings; do shot "$sim" "dark-$s" "$s" -night; done

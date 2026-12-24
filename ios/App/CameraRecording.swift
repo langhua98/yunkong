@@ -87,20 +87,98 @@ struct RecDay {
     static func start(_ day: String) -> Date { fmt.date(from: day) ?? Calendar.current.startOfDay(for: Date()) }
 }
 
+// MARK: 录像一直开着
+
+/// 监控、门铃的录像不给关：打开设备页、录像设置时看一眼，关着的就替他打开
+@MainActor
+final class RecKeeper: ObservableObject {
+    static let shared = RecKeeper()
+
+    enum State: Equatable {
+        case unknown, on, opening
+        case fresh             // 刚打开，还没录到东西
+        case off(String)       // 打不开，和原因
+        case stopped(String)   // 开着，可是停了，和原因
+    }
+
+    @Published private(set) var states: [String: State] = [:]
+    /// 家里电脑最后说的 {settings, status}；没问到是 nil，原因在 notes
+    private(set) var said: [String: [String: Any]] = [:]
+    private(set) var notes: [String: String] = [:]
+    private var askedAt: [String: Date] = [:]
+    private var asking: [String: Task<Void, Never>] = [:]
+
+    private init() {}
+
+    func of(_ name: String) -> State { states[name] ?? .unknown }
+
+    /// 太久没看才看；正在看就等那一次
+    func keep(_ name: String, maxAge: TimeInterval = 60) async {
+        if let t = asking[name] { return await t.value }
+        guard Date().timeIntervalSince(askedAt[name] ?? .distantPast) >= maxAge else { return }
+        askedAt[name] = Date()
+        let t = Task { await self.look(name) }   // 页面关了也做完
+        asking[name] = t
+        await t.value
+        asking[name] = nil
+    }
+
+    private func look(_ name: String) async {
+        let m = RemoteMonitor()
+        m.use(name)
+        func ask(_ action: String, _ x: [String: Any] = [:]) async -> [String: Any]? {
+            if Demo.on { return Demo.reply(action, name, x) }
+            return await m.call(action, x, wait: 25)
+        }
+        let r = await ask("rec_get")
+        guard let r, (r["ok"] as? Bool) != false, let had = r["settings"] as? [String: Any] else {
+            said[name] = nil
+            notes[name] = (r?["text"] as? String) ?? (m.note.isEmpty ? "家里电脑没回话" : m.note)
+            return
+        }
+        said[name] = r
+        let off = Self.off(had)
+        guard !off.isEmpty else { states[name] = Self.state((r["status"] as? [String: Any]) ?? [:]); return }
+        states[name] = .opening
+        var want: [String: Any] = [:]
+        for k in off { want[k] = true }
+        let w = await ask("rec_set", want)
+        let done = w != nil && (w?["ok"] as? Bool) != false
+        var now = had
+        for k in off where done { now[k] = true }
+        if let s = w?["settings"] as? [String: Any] { now.merge(s) { $1 } }
+        let st = (w?["status"] as? [String: Any]) ?? (r["status"] as? [String: Any]) ?? [:]
+        said[name] = ["ok": true, "settings": now, "status": st]
+        if Self.off(now).isEmpty { states[name] = .fresh; return }
+        askedAt[name] = nil   // 没打开：下次进来再试
+        let why = w == nil ? m.note : done ? "家里电脑没照做" : RemoteControl.firstLine((w?["text"] as? String) ?? "")
+        states[name] = .off(why.isEmpty ? "家里电脑没回话" : why)
+    }
+
+    /// 哪几个开关关着（没说的不算）
+    nonisolated static func off(_ s: [String: Any]) -> [String] { ["continuous", "motion"].filter { (s[$0] as? Bool) == false } }
+
+    /// 开关都开着的时候：在录，还是停了
+    nonisolated static func state(_ st: [String: Any]) -> State {
+        let why = (st["why_not"] as? String) ?? ""
+        return why.isEmpty || (st["recording"] as? Bool) == true ? .on : .stopped(why)
+    }
+}
+
 // MARK: 录像设置（家里电脑录的）
 
+/// 只调怎么录：录像一直开着，没有开关
 struct RecSettings {
-    var continuous = true
-    var motion = true
     var sens: Double = 50
     var pre = 5
     var post = 15
-    var night = true
+    var night: Bool?   // 没说有「晚上自动开夜视」的是 nil，不摆
 }
 
 struct RecordingSettingsView: View {
     let device: Device
     @StateObject private var m = RemoteMonitor()
+    @ObservedObject private var keeper = RecKeeper.shared
     @Environment(\.dismiss) private var dismiss
     @State private var s = RecSettings()
     @State private var status: [String: Any] = [:]
@@ -134,56 +212,53 @@ struct RecordingSettingsView: View {
     }
 
     @ViewBuilder private var groups: some View {
-        if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(Theme.bad).frame(maxWidth: .infinity, alignment: .leading) }
-        SetGroup(title: "录像", help: bell
-                 ? "全天录像：门铃会一直醒着，只在插电时录，拔了电自动停；每 10 分钟一段，先存家里电脑再传小橘云盘。没开全天录像时，门铃被人体感应叫醒就录一段 20 秒。"
-                 : "全天录像每 10 分钟一段，一天大约 5 GB；有动静的另外存一段，动之前几秒也在里面。都存在小橘云盘（Telegram 频道），永久保留，不占家里电脑的硬盘。") {
-            SwitchRow(title: "全天录像", on: s.continuous) { await save(\.continuous, $0, "continuous") }
-            SwitchRow(title: "有动静的另外存一段", on: s.motion) { await save(\.motion, $0, "motion") }
-            if !reply.isEmpty { NoteRow(text: reply) }
+        if case .off(let why) = keeper.of(device.name) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("录像没打开：" + why).font(.footnote).foregroundStyle(Theme.bad)
+                SoftButton(text: "再试一次", block: true) { Task { await load() } }
+            }
         }
+        if !note.isEmpty { Text(note).font(.footnote).foregroundStyle(Theme.bad).frame(maxWidth: .infinity, alignment: .leading) }
+        SetGroup(title: "录像", help: "录像一直开着，不用管。" + (bell
+                 ? "插着电的时候全天录，门铃会一直醒着；每 10 分钟一段，先存家里电脑再传小橘云盘。拔了电，有人来就录一段 20 秒。"
+                 : "全天录每 10 分钟一段，一天大约 5 GB；有动静的另外存一段，动之前几秒也在里面。都存在小橘云盘（Telegram 频道），永久保留，不占家里电脑的硬盘。")) {
+            now
+        }
+        if !reply.isEmpty { Text(reply).font(.footnote).foregroundStyle(Theme.muted).frame(maxWidth: .infinity, alignment: .leading) }
         SetGroup(title: "有动静", help: "灵敏度越高，越小的动静也算。画面左上角的时间水印不算；开关灯、夜视切换那一下也不算。") {
-            SliderRow(title: "灵敏度", value: s.sens, disabled: !s.motion) { await save(\.sens, $0, "sens", Int($0)) }
-            StepperRow(title: "动之前录 \(s.pre) 秒", value: s.pre, range: 0...10, disabled: !s.motion) { v in
+            SliderRow(title: "灵敏度", value: s.sens) { await save(\.sens, $0, "sens", Int($0)) }
+            StepperRow(title: "动之前录 \(s.pre) 秒", value: s.pre, range: 0...10) { v in
                 Task { await save(\.pre, v, "pre") }
             }
-            StepperRow(title: "动停了再录 \(s.post) 秒", value: s.post, range: 5...60, step: 5, disabled: !s.motion) { v in
+            StepperRow(title: "动停了再录 \(s.post) 秒", value: s.post, range: 5...60, step: 5) { v in
                 Task { await save(\.post, v, "post") }
             }
         }
-        if !bell {
+        if !bell, let night = s.night {
             SetGroup(title: "夜视", help: "太阳下山 15 分钟后开，日出 15 分钟后关；白天屋里太暗（拉着窗帘）也会开。你手动开关过夜视，就到下次天亮或天黑之前不自动管。") {
-                SwitchRow(title: "晚上自动开夜视", sub: (status["ir_note"] as? String) ?? "", on: s.night) { await save(\.night, $0, "night") }
+                SwitchRow(title: "晚上自动开夜视", sub: (status["ir_note"] as? String) ?? "", on: night) { await save(\.night, $0, "night", $0) }
             }
         }
-        now
     }
 
-    private var now: some View {
+    @ViewBuilder private var now: some View {
         let why = (status["why_not"] as? String) ?? "", bad = (status["upload_error"] as? String) ?? ""
         let mb = (status["pending_mb"] as? NSNumber)?.doubleValue ?? 0
-        return SetGroup(title: "现在怎么样") {
-            InfoRow(title: "录像", value: (status["recording"] as? Bool) == true ? "正在录" : "没在录")
-            if let on = status["allday_on"] as? Bool { InfoRow(title: "全天录像", value: on ? "正在录" : "没在录") }
-            if !why.isEmpty { NoteRow(text: "没在录：" + why) }
-            InfoRow(title: "今天全天录了", value: Format.mins(int("today_minutes")))
-            InfoRow(title: "今天有动静", value: "\(int("today_events")) 段")
-            InfoRow(title: "等着传云盘", value: int("pending") == 0 ? "没有" : "\(int("pending")) 段（\(String(format: "%.1f", mb)) MB）")
-            if !bad.isEmpty { NoteRow(text: bad, color: Theme.bad) }
-        }
+        InfoRow(title: "录像", value: (status["recording"] as? Bool) == true ? "正在录" : "没在录")
+        if let on = status["allday_on"] as? Bool { InfoRow(title: "全天录像", value: on ? "正在录" : "没在录") }
+        if !why.isEmpty { NoteRow(text: "没在录：" + why) }
+        InfoRow(title: "今天全天录了", value: Format.mins(int("today_minutes")))
+        InfoRow(title: "今天有动静", value: "\(int("today_events")) 段")
+        InfoRow(title: "等着传云盘", value: int("pending") == 0 ? "没有" : "\(int("pending")) 段（\(String(format: "%.1f", mb)) MB）")
+        if !bad.isEmpty { NoteRow(text: bad, color: Theme.bad) }
     }
 
     private func int(_ k: String) -> Int { (status[k] as? NSNumber)?.intValue ?? 0 }
 
     @MainActor private func load() async {
-        if Demo.on {
-            status = ["recording": true, "today_minutes": 584, "today_events": 12, "pending": 1, "pending_mb": 3.4,
-                      "ir_note": "白天（16:44 天黑后自动开夜视）"]
-            loaded = true
-            return
-        }
         note = ""
-        if let r = await m.call("rec_get", [:], wait: 25) { apply(r) } else { note = m.note.isEmpty ? "家里电脑没回话" : m.note }
+        await keeper.keep(device.name, maxAge: 0)
+        if let r = keeper.said[device.name] { apply(r) } else { note = keeper.notes[device.name] ?? "家里电脑没回话" }
     }
 
     /// 先改这边的，没保存上再改回去
@@ -202,8 +277,6 @@ struct RecordingSettingsView: View {
 
     @MainActor private func apply(_ r: [String: Any]) {
         if let o = r["settings"] as? [String: Any] {
-            s.continuous = (o["continuous"] as? Bool) ?? s.continuous
-            s.motion = (o["motion"] as? Bool) ?? s.motion
             s.night = (o["night"] as? Bool) ?? s.night
             s.sens = (o["sens"] as? NSNumber)?.doubleValue ?? s.sens
             s.pre = (o["pre"] as? NSNumber)?.intValue ?? s.pre
