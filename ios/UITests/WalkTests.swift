@@ -139,12 +139,14 @@ final class WalkTests: XCTestCase {
         gone(any("event-door-1024"), "删掉的那张卡片")
     }
 
-    /// 云台监控：能看、能转、有夜视和翻转；没有录像、声音、说话、1080P，不摆没用的按钮
+    /// 云台监控：能看、能转、有补光灯和翻转；没有录像、声音、说话、1080P，不摆没用的按钮
     func testOnlyLive() {
         open("-screen", "only")
         see(app.staticTexts["这台只有实时画面，没有录像"], "说一声没有录像", 60)
         see(app.buttons["截图"].firstMatch, "截图")
-        see(app.buttons["夜视"].firstMatch, "夜视")
+        see(app.buttons["补光灯"].firstMatch, "补光灯")
+        app.buttons["补光灯"].firstMatch.tap()
+        XCTAssertTrue(app.buttons["补光灯"].firstMatch.wait(for: \.isSelected, toEqual: true, timeout: 8), "补光灯要亮起来")
         for t in ["按住说话", "静音", "打开声音"] { XCTAssertFalse(app.buttons[t].exists, "不该有：\(t)") }
         XCTAssertFalse(any("timeline").exists, "不该有时间条")
         app.buttons["转镜头"].tap()

@@ -75,7 +75,8 @@ async function toggleTorch(d) {
   devices.set(d.name, { torch: told(r, "night") ?? on });
   showBlip(d.name, r);
 }
-const lamp = d => d.kind !== "camera" ? ["手电", "flashlight"] : isDoor(d) ? ["补光灯", "lightbulb"] : ["夜视", "moon-star"];
+// 监控自己报了 torch 的（云台监控）开的是白光灯，红外它自己会切；没报功能的老监控开的是红外夜视
+const lamp = d => d.kind !== "camera" ? ["手电", "flashlight"] : isDoor(d) || feat(d.name, "torch") ? ["补光灯", "lightbulb"] : ["夜视", "moon-star"];
 /** 有没有灯可以开。摄像头没说自己有哪些功能的，当它有 */
 const hasLamp = d => d.kind !== "camera" || cams.has(d.name, "torch");
 

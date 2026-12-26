@@ -126,6 +126,8 @@ final class LogicTests: XCTestCase {
         d.set(["info", "torch", "flip"], forKey: "cam.features.测试能转"); d.set(true, forKey: "gimbal.supported.测试能转")
         d.set(["torch", "quality", "settings"], forKey: "cam.features.测试门铃"); d.set(true, forKey: "gimbal.supported.测试门铃")
         d.set(["info"], forKey: "cam.features.测试不能转")
+        XCTAssertEqual(cam.lamp.name, "补光灯"); XCTAssertEqual(bell.lamp.name, "补光灯")
+        XCTAssertEqual(Device(name: "测试没报功能", kind: .camera).lamp.name, "夜视")
         XCTAssertTrue(cam.hasLamp); XCTAssertFalse(cams.of(cam.name).has("quality"))   // 没报 quality 就没有 1080P
         XCTAssertTrue(cams.offers(cam, "center")); XCTAssertTrue(cams.offers(cam, "selfcheck"))
         XCTAssertFalse(cams.offers(bell, "center")); XCTAssertTrue(cams.offers(bell, "selfcheck"))
