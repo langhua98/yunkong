@@ -154,10 +154,10 @@ extension Device {
     var records: Bool { kind == .android || (kind == .camera && !RemoteMonitor.hasNone(name)) }
     /// 有没有灯可以开。摄像头没说自己有哪些功能的，当它有
     @MainActor var hasLamp: Bool { kind != .camera || CamStore.shared.of(name).has("torch") }
-    /// 灯叫什么
-    var lamp: (name: String, off: String, on: String) {
+    /// 灯叫什么。监控自己报了 torch 的（云台监控）开的是白光灯，红外它自己会切；没报功能的老监控开的是红外夜视
+    @MainActor var lamp: (name: String, off: String, on: String) {
         if kind != .camera { return ("手电", "flashlight.off.fill", "flashlight.on.fill") }
-        return isDoor ? ("补光灯", "lightbulb", "lightbulb.max.fill") : ("夜视", "moon.stars", "moon.stars.fill")
+        return isDoor || CamStore.shared.of(name).says("torch") ? ("补光灯", "lightbulb", "lightbulb.max.fill") : ("夜视", "moon.stars", "moon.stars.fill")
     }
 }
 
